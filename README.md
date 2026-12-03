@@ -1,6 +1,7 @@
 # counterpoise
 
 [![CI](https://github.com/gregmking/counterpoise/actions/workflows/ci.yml/badge.svg)](https://github.com/gregmking/counterpoise/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/counterpoise)](https://www.npmjs.com/package/counterpoise)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Decouples application-layer signing and encryption from hardcoded cryptographic algorithms,
@@ -44,6 +45,12 @@ Counterpoise separates **parameter family** (`ecc-256` vs. `ecc-384`, so a polic
 independent mathematical foundations.
 
 ## What it looks like
+
+```bash
+npm install counterpoise
+# Or run the local OpenSSL 3.5+ benchmark directly:
+npx counterpoise bench
+```
 
 ### Dual-family signing & Merkle-amortized release batches
 
