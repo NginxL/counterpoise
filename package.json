@@ -1,0 +1,69 @@
+{
+  "name": "counterpoise",
+  "version": "0.1.0",
+  "description": "Zero-dependency, policy-driven, assumption-diverse cryptographic agility for Node.js and TypeScript (ML-KEM, ML-DSA, SLH-DSA, and classical hybrids).",
+  "type": "module",
+  "sideEffects": false,
+  "license": "MIT",
+  "author": "Greg King",
+  "homepage": "https://github.com/gregmking/counterpoise#readme",
+  "bugs": {
+    "url": "https://github.com/gregmking/counterpoise/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gregmking/counterpoise.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./vectors/cp-v1-conformance.json": "./vectors/cp-v1-conformance.json",
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "counterpoise": "./dist/cli/index.js"
+  },
+  "files": [
+    "dist",
+    "vectors",
+    "SPEC.md",
+    "README.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "post-quantum",
+    "pqc",
+    "cryptography",
+    "crypto-agility",
+    "ml-kem",
+    "ml-dsa",
+    "slh-dsa",
+    "cnsa-2.0",
+    "hybrid-encryption",
+    "policy"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "typecheck": "tsc -p tsconfig.dev.json",
+    "test": "npm run build && node --test test/*.test.ts",
+    "bench": "npm run build && node bench/index.ts",
+    "demo": "npm run build && node examples/tuesday-advisory-drill.ts"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^25.0.0",
+    "typescript": "^5.8.0"
+  }
+}

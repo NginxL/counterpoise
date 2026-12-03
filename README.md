@@ -1,0 +1,273 @@
+# counterpoise
+
+[![CI](https://github.com/gregmking/counterpoise/actions/workflows/ci.yml/badge.svg)](https://github.com/gregmking/counterpoise/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**Decouples application-layer signing and encryption from hardcoded cryptographic algorithms,
+enforcing assumption diversity and advisory transitions through declarative local policies.**
+
+Instead of scattering `"Ed25519"` or `"ML-DSA-87"` across a codebase, applications sign and seal
+against a policy that names *what mathematical properties must hold*—such as requiring two
+independent assumption classes, deprecating 256-bit elliptic curves with audit telemetry, enforcing
+CNSA 2.0, or failing over to stateless hash-based signatures. Every primitive runs inside Node.js
+26's native `node:crypto` (OpenSSL 3.5+ FIPS 203/204/205), with zero runtime dependencies and zero
+custom cryptography.
+
+- **[Project page](https://gregmking.com/projects/counterpoise):** overview, design trade-offs, and
+  benchmark figures.
+- **[Essay](https://gregmking.com/writing/cryptographic-assumptions-are-dependencies):** why
+  one-time post-quantum swaps aren't enough after the December 2026 advisories, and how policy-gated
+  assumption diversity handles live migrations.
+
+In engineering, a *counterpoise* is a balancing mass or reference ground plane that keeps a
+structure stable when external loads shift. Here, the application code stays still while the
+cryptographic ground shifts underneath it.
+
+## The problem it solves
+
+Most post-quantum migration libraries assume a static, one-time swap: replace RSA or ECC with
+`ML-KEM` and `ML-DSA`, or hardcode a fixed hybrid pair like `X25519 + ML-KEM-768`.
+
+The events of late November and early December 2026 showed why static algorithm selection is a
+liability:
+
+| Event (Nov–Dec 2026) | What shifted | Why hardcoded algorithms fail |
+| :--- | :--- | :--- |
+| **NSA / CISA / ONCD advisory** (Dec 2) | Private frontier-AI disclosures prompted urgent retirement of non-CNSA curves (notably 256-bit ECC: `P-256`, `X25519`, `Ed25519`) ahead of CNSA 2.0 gates. | Rotating off a deprecated curve family requires code edits, wire-format changes, and risky big-bang data migrations. |
+| **Anthropic lattice papers** (Nov 30) | AI-assisted theoretical quantum attacks targeted structured module lattices (`ML-KEM` / `ML-DSA`). Zero practical impact today, yet asymptotic margins moved faster than software lifecycles. | Betting exclusively on one algebraic family leaves no clean path to hedge with hash-based signatures (`SLH-DSA`) or fail over if confidence erodes further. |
+| **Fake diversity in ad-hoc hybrids** | Pairing `P-256 + P-384` looks like two algorithms, yet both reduce to the same elliptic-curve discrete logarithm problem. | Algorithm-name allowlists cannot express mathematical independence. |
+
+Counterpoise separates **parameter family** (`ecc-256` vs. `ecc-384`, so a policy can deprecate
+256-bit curves while keeping `P-384` as an interim stopgap) from **assumption class**
+(`elliptic-curve-dlog`, `module-lattice`, `hash-function`), so diversity rules count truly
+independent mathematical foundations.
+
+## What it looks like
+
+Sign with two independent post-quantum assumption classes (`ML-DSA-87` + `SLH-DSA`), verified
+against the verifier's own local policy:
+
+```ts
+import { Keyring, POLICY_PRESETS, sign, verify } from 'counterpoise';
+
+const ring = new Keyring();
+const latticeKey = ring.generate('ml-dsa-87', 'sig-lattice-2026');
+const hashKey = ring.generate('slh-dsa-sha2-128s', 'sig-hash-2026');
+
+const policy = POLICY_PRESETS['multi-family-hedged'];
+
+const bundle = sign('release-manifest-v1.4.2', {
+  signers: [latticeKey.privateKey, hashKey.privateKey],
+  policy,
+  context: 'release.v1',
+});
+
+const result = await verify('release-manifest-v1.4.2', bundle, {
+  resolveKey: ring,
+  policy,
+  expectedContext: 'release.v1',
+});
+// result.ok === true
+// result.policy.observedAssumptionClasses === ['module-lattice', 'hash-function']
+```
+
+When an advisory deprecates `ecc-256`, flip the policy configuration without rewriting application
+code. Existing records still open during transition, emit deprecation telemetry, and trigger lazy
+on-read migration with an explicit `reseal` (fresh DEK + nonce against Harvest-Now-Decrypt-Later):
+
+```ts
+import { POLICY_PRESETS, createPolicy, open, reseal } from 'counterpoise';
+
+const transition = createPolicy({
+  extends: 'nsa-dec2026-transition',
+  onAuditEvent: (evt) => {
+    if (evt.warnings.length > 0) console.warn(evt);
+  },
+});
+
+const opened = await open(storedEnvelope, {
+  resolveKey: ring,
+  policy: transition,
+  expectedContext: 'records.pii.v1',
+});
+
+if (opened.policy.needsUpgrade && opened.policy.recommendedAction === 'reseal') {
+  const upgraded = await reseal(storedEnvelope, {
+    resolveKey: ring,
+    readPolicy: transition,
+    targetPolicy: POLICY_PRESETS['multi-family-hedged'],
+    newRecipients: [p384.publicKey, mlKem1024.publicKey],
+    expectedContext: 'records.pii.v1',
+  });
+  // Persist `upgraded` back to storage
+}
+```
+
+[`examples/tuesday-advisory-drill.ts`](examples/tuesday-advisory-drill.ts) runs the full four-phase
+lifecycle (`legacy-2025` -> `nsa-dec2026-transition` -> `multi-family-hedged` ->
+`hash-only-emergency`) in one command via `npm run demo`.
+
+## How it works
+
+```mermaid
+flowchart LR
+  A[Application payload<br/>+ context] --> B[Canonical binary<br/>transcript / AAD]
+  B --> C[Node native OpenSSL 3.5+<br/>ML-KEM, ML-DSA, SLH-DSA, P-384]
+  C --> D[Self-describing wire artifact<br/>cp.sig.v1 / cp.env.v1]
+  D --> E[Local Policy Engine<br/>family + assumptionClass rules]
+  E -->|enforce / audit| F[Verified data +<br/>needsUpgrade / telemetry]
+```
+
+1. **Registry.** Every supported primitive carries metadata naming its `family` (`ecc-256`,
+   `ecc-384`, `structured-lattice`, `hash-based`), `assumptionClass` (`elliptic-curve-dlog`,
+   `module-lattice`, `hash-function`), quantum resistance, NIST category, and CNSA 2.0 status.
+2. **Canonical binary binding.** Wire artifacts serialize as inspectable JSON with unpadded
+   base64url binary fields, but signatures and AEAD AADs never hash raw JSON text. They hash
+   deterministic length-prefixed binary encodings (`U32BE(len) || bytes`).
+3. **Anti-stripping multi-signatures (`cp.sig.v1`).** Every signer signs the same canonical
+   transcript committing to the **entire sorted signer set** plus per-signer `(keyId, alg)` and
+   application `context`. Stripping one signature invalidates every remaining signature.
+4. **Ciphertext-bound KEM combiner (`cp.env.v1`).** Payload encryption uses `AES-256-GCM` with a
+   random 256-bit `DEK`. Each grant derives its `KEK` via `HKDF-SHA-384` over concatenated shared
+   secrets with `Salt = SHA3-256(context || grantId || all (alg, keyId, pk, enc))`, and passes
+   `Salt` as the wrap AEAD's `AAD`.
+5. **Local policy & lazy lifecycle.** Verifiers and openers ignore the untrusted `policyId` in the
+   header and evaluate the verified algorithms against the caller's local `CryptoPolicy`, returning
+   structured violations, deprecation warnings, size-budget alerts, and `needsUpgrade` guidance
+   (`resign`, `rewrap`, or `reseal`).
+
+## What it guarantees, and how that is checked
+
+| Invariant | Meaning |
+| :--- | :--- |
+| I-1 No signature stripping | Deleting any signature entry from a multi-family bundle invalidates all remaining signatures, even under a permissive verifier policy |
+| I-2 No fake diversity | Two algorithms sharing an `AssumptionClass` (e.g. `P-256 + P-384`) never satisfy `minDistinctAssumptionClasses >= 2` |
+| I-3 Local policy always wins | Spoofing `policyId` in a wire header cannot bypass the verifier's or opener's local policy |
+| I-4 KEM component binding | Stripping a KEM component, flipping 1 bit in ML-KEM ciphertext, or swapping `context` fails wrap/payload authentication |
+| I-5 No plaintext leak on rejection | `open()` enforces policy before returning plaintext; rejected grants throw `CounterpoisePolicyError` |
+| I-6 Explicit HNDL migration boundary | `rewrap()` preserves `DEK` and payload ciphertext for fast rotation; `reseal()` generates a fresh `DEK` and nonce and is recommended whenever retiring classical-only KEMs |
+
+Every invariant has unit and adversarial regression tests in [`test/`](test/), plus
+language-agnostic conformance fixtures in
+[`vectors/cp-v1-conformance.json`](vectors/cp-v1-conformance.json) checking exact canonical
+transcript bytes, KEM combiner inputs, and dual-family artifacts end to end (including CLI smoke
+tests).
+
+These checks show the properties held on the inputs and attacks tested. They are evidence, not a
+formal security proof, and underlying primitive security is delegated to OpenSSL 3.5+.
+[`SPEC.md`](SPEC.md) documents the complete wire format, combiner equations, and threat model.
+
+## Performance
+
+From [`bench/index.ts`](bench/index.ts) (Node.js `v26.13.1`, OpenSSL `3.5.9`, `win32/arm64`, 4 KiB
+payload). They show the shape of each trade-off, not a capacity figure:
+
+- **`ML-KEM-1024` is faster than `X25519` and `P-384`:** `0.13 ms` seal / `0.17 ms` open. Hedging
+  `ECDH P-384 + ML-KEM-1024` costs `1.63 ms` seal, `1.01 ms` open, and `+2.7 KB` of wire overhead.
+- **`ML-DSA-87` matches `ECDSA P-384` in latency:** `0.66 ms` sign / `0.22 ms` verify (`6.4 KB` on
+  the wire).
+- **`SLH-DSA` verifies fast, signs slow:** hedging `ML-DSA-87 + SLH-DSA-128f` verifies in `2.47 ms`
+  and signs in `30 ms` (`29.3 KB`); `SLH-DSA-128s` cuts wire size to `17.0 KB` (`1.48 ms` verify)
+  at `674 ms` sign. That latency and size curve is the direct motivation for `v0.2` Merkle-batched
+  signing.
+
+<details>
+<summary>Full measured benchmark tables (4 KiB payload)</summary>
+
+#### Signing (`cp.sig.v1`)
+
+| Profile | Assumption Classes | Sign (median) | Verify (median) | Wire Size |
+| :--- | :--- | ---: | ---: | ---: |
+| `Ed25519` (`ecc-256`) | 1 (`elliptic-curve-dlog`) | 0.08 ms | 0.09 ms | 363 B |
+| `ECDSA P-256` (`ecc-256`) | 1 (`elliptic-curve-dlog`) | 0.32 ms | 0.25 ms | 373 B |
+| `ECDSA P-384` (CNSA 1.0) | 1 (`elliptic-curve-dlog`) | 0.64 ms | 0.48 ms | 413 B |
+| `ML-DSA-65` (FIPS 204 L3) | 1 (`module-lattice`) | 0.59 ms | 0.15 ms | 4,691 B |
+| `ML-DSA-87` (CNSA 2.0 L5) | 1 (`module-lattice`) | 0.66 ms | 0.22 ms | 6,449 B |
+| `P-384 + ML-DSA-87` | 2 (`ECDLP + Lattice`) | 1.31 ms | 0.71 ms | 6,630 B |
+| `ML-DSA-87 + SLH-DSA-128f` (hedged fast) | 2 (`Lattice + Hash`) | 29.99 ms | 2.47 ms | 29,288 B |
+| `ML-DSA-87 + SLH-DSA-128s` (hedged small) | 2 (`Lattice + Hash`) | 673.91 ms | 1.48 ms | 16,979 B |
+| `ML-DSA-87 + SLH-DSA-256s` (L5 hedged) | 2 (`Lattice + Hash`) | 1,125.95 ms | 1.90 ms | 46,227 B |
+
+#### Envelope encryption (`cp.env.v1`, 4 KiB plaintext)
+
+| Profile | Assumption Classes | Seal (median) | Open (median) | Wire Overhead |
+| :--- | :--- | ---: | ---: | ---: |
+| `X25519` (`ecc-256`) | 1 (`elliptic-curve-dlog`) | 0.20 ms | 0.18 ms | +501 B |
+| `ECDH P-384` (CNSA 1.0) | 1 (`elliptic-curve-dlog`) | 1.52 ms | 0.79 ms | +603 B |
+| `ML-KEM-768` (FIPS 203 L3) | 1 (`module-lattice`) | 0.11 ms | 0.14 ms | +1,899 B |
+| `ML-KEM-1024` (CNSA 2.0 L5) | 1 (`module-lattice`) | 0.13 ms | 0.17 ms | +2,541 B |
+| `X25519 + ML-KEM-768` (hybrid L3) | 2 (`ECDLP + Lattice`) | 0.20 ms | 0.21 ms | +2,001 B |
+| `ECDH P-384 + ML-KEM-1024` (hedged L5) | 2 (`ECDLP + Lattice`) | 1.63 ms | 1.01 ms | +2,745 B |
+
+</details>
+
+## Built-in policies and CLI
+
+Five versioned presets ship out of the box and can be extended via `createPolicy(...)`:
+
+| Preset | Purpose |
+| :--- | :--- |
+| `legacy-2025` | Pre-2026 baseline permitting `ecc-256` for migration tests and benchmarks |
+| `nsa-dec2026-transition` | Deprecates `ecc-256` (emits warnings + flags `resign` / `reseal`); permits `P-384` and NIST PQC |
+| `cnsa-2.0` | Enforces Level 5 CNSA 2.0 (`ML-KEM-1024`, `ML-DSA-87`); disallows classical curves |
+| `multi-family-hedged` | Requires `>= 2` distinct `AssumptionClass`es + quantum resistance; disallows `ecc-256` |
+| `hash-only-emergency` | Emergency signing preset requiring `SLH-DSA` and disallowing both ECDLP and lattices |
+
+The companion CLI inspects artifacts and acts as a CI policy gate (non-zero exit when an enforced
+policy rejects an artifact):
+
+```bash
+counterpoise algorithms
+counterpoise policies
+counterpoise keygen --alg ml-dsa-87 --id release-2026 --out keys.json
+counterpoise inspect artifact.json
+counterpoise policy-check artifact.json --policy multi-family-hedged
+counterpoise verify payload.txt bundle.json --keys keys.json --policy multi-family-hedged --context release.v1
+counterpoise bench
+```
+
+## Status
+
+`0.1.0` is the initial release. The package is ESM-only with zero runtime dependencies.
+
+Known costs:
+
+- **Requires Node.js 26+ by default.** Native `ML-KEM`, `ML-DSA`, and `SLH-DSA` in `node:crypto`
+  depend on Node's bundled OpenSSL 3.5+. Older runtimes or browsers require supplying a custom
+  `CryptoProvider`.
+- **Per-artifact `SLH-DSA` cost.** Dual-signing every file with `ML-DSA-87 + SLH-DSA` adds 17–29 KB
+  per signature and 30–674 ms to sign. `cp.sig.v1` reserves `mode: "merkle-inclusion"` so `v0.2`
+  can amortize a single root signature across a batch of files with ~320 B inclusion proofs.
+- **Application-layer scope.** Counterpoise secures envelopes, tokens, webhooks, and artifacts, not
+  TLS or SSH transport handshakes, and does not ship KMS/HSM provider adapters yet.
+- **No non-lattice post-quantum KEM yet.** Until NIST finalizes HQC and OpenSSL ships native
+  support, two-class encryption hedging pairs `ECDH P-384` with `ML-KEM-1024`.
+
+Next: `v0.2` Merkle-batched `SLH-DSA + ML-DSA` signing (`mode: "merkle-inclusion"`), and adding
+code-based `HQC` as a second post-quantum KEM class once standardized in OpenSSL.
+
+## Documentation
+
+- **Specification & threat model:** [`SPEC.md`](SPEC.md) (wire formats, canonical `LP` encoding,
+  KEM combiner equations, `rewrap` vs. `reseal`, and threat model).
+- **Conformance vectors:** [`vectors/cp-v1-conformance.json`](vectors/cp-v1-conformance.json)
+  (language-agnostic binary transcripts and verifiable/decryptable `cp.v1` fixtures).
+- **End-to-end walkthrough:** [`examples/tuesday-advisory-drill.ts`](examples/tuesday-advisory-drill.ts).
+- **Security:** [`SECURITY.md`](SECURITY.md).
+
+## Development
+
+```bash
+npm install
+npm run build
+npm run typecheck
+npm test            # 25 unit, adversarial, conformance-vector, and CLI tests
+npm run demo        # 4-phase Tuesday Advisory Drill
+npm run bench       # reproduces the latency and wire-overhead tables above
+```
+
+Requires Node.js 26+.
+
+## License
+
+[MIT](LICENSE) © 2026 Gregory King

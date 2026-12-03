@@ -1,0 +1,105 @@
+import type { AlgorithmId, KemAlgorithmId, SigAlgorithmId } from "../registry/index.js";
+
+export interface PublicKeyRecord<TAlg extends AlgorithmId = AlgorithmId> {
+  readonly keyId: string;
+  readonly alg: TAlg;
+  /** SubjectPublicKeyInfo (SPKI) DER-encoded public key bytes. */
+  readonly publicKeyDer: Uint8Array;
+}
+
+export interface PrivateKeyRecord<TAlg extends AlgorithmId = AlgorithmId> {
+  readonly keyId: string;
+  readonly alg: TAlg;
+  /** PKCS#8 DER-encoded private key bytes. */
+  readonly privateKeyDer: Uint8Array;
+  /** Corresponding SPKI DER-encoded public key bytes. */
+  readonly publicKeyDer: Uint8Array;
+}
+
+export interface KeyPair<TAlg extends AlgorithmId = AlgorithmId> {
+  readonly keyId: string;
+  readonly alg: TAlg;
+  readonly publicKey: PublicKeyRecord<TAlg>;
+  readonly privateKey: PrivateKeyRecord<TAlg>;
+}
+
+export interface SerializedPublicKeyRecord {
+  readonly keyId: string;
+  readonly alg: AlgorithmId;
+  readonly publicKeySpkiB64u: string;
+}
+
+export interface SerializedPrivateKeyRecord {
+  readonly keyId: string;
+  readonly alg: AlgorithmId;
+  readonly privateKeyPkcs8B64u: string;
+  readonly publicKeySpkiB64u: string;
+}
+
+export interface EncapsulateResult {
+  /** ML-KEM ciphertext OR ephemeral SPKI DER public key for ECDH/X25519. */
+  readonly enc: Uint8Array;
+  readonly sharedSecret: Uint8Array;
+}
+
+export interface AeadSealResult {
+  readonly ciphertext: Uint8Array;
+  readonly tag: Uint8Array;
+}
+
+export type PublicKeyResolver = (
+  keyId: string,
+) => PublicKeyRecord | undefined | Promise<PublicKeyRecord | undefined>;
+
+export type PrivateKeyResolver = (
+  keyId: string,
+) => PrivateKeyRecord | undefined | Promise<PrivateKeyRecord | undefined>;
+
+/**
+ * Pluggable cryptographic backend interface.
+ * Counterpoise ships with NodeCryptoProvider (zero-dependency Node.js >= 26 OpenSSL 3.5+);
+ * custom providers can wrap HSMs, Cloud KMS, WebCrypto, or alternative PQC backends.
+ */
+export interface CryptoProvider {
+  readonly name: string;
+
+  generateKeyPair<TAlg extends AlgorithmId>(alg: TAlg, keyId?: string): KeyPair<TAlg>;
+
+  sign(alg: SigAlgorithmId, transcript: Uint8Array, privateKeyDer: Uint8Array): Uint8Array;
+
+  verify(
+    alg: SigAlgorithmId,
+    transcript: Uint8Array,
+    publicKeyDer: Uint8Array,
+    signature: Uint8Array,
+  ): boolean;
+
+  encapsulate(alg: KemAlgorithmId, recipientPublicKeyDer: Uint8Array): EncapsulateResult;
+
+  decapsulate(
+    alg: KemAlgorithmId,
+    recipientPrivateKeyDer: Uint8Array,
+    enc: Uint8Array,
+  ): Uint8Array;
+
+  sha3_256(data: Uint8Array): Uint8Array;
+
+  hkdfSha384(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array, length: number): Uint8Array;
+
+  aes256GcmSeal(
+    key: Uint8Array,
+    nonce: Uint8Array,
+    plaintext: Uint8Array,
+    aad: Uint8Array,
+  ): AeadSealResult;
+
+  aes256GcmOpen(
+    key: Uint8Array,
+    nonce: Uint8Array,
+    ciphertext: Uint8Array,
+    tag: Uint8Array,
+    aad: Uint8Array,
+  ): Uint8Array;
+
+  randomBytes(length: number): Uint8Array;
+}
