@@ -2,6 +2,12 @@
 
 All notable changes to `counterpoise` are documented in this file.
 
+## [0.4.1] - 2026-12-03
+
+### Changed
+- Package `homepage` and README now point to the Starlight + TypeDoc documentation site (`https://gregmking.github.io/counterpoise/`).
+- Tightened README prose, normalized line endings via `.gitattributes`, and trimmed duplicated benchmark tables in favor of `npx counterpoise bench` and the documentation site.
+
 ## [0.4.0] - 2026-12-03
 
 ### Breaking (CLI only)
