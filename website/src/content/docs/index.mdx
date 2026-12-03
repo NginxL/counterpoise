@@ -1,0 +1,51 @@
+---
+title: counterpoise
+description: Policy-driven, assumption-diverse post-quantum signing and encryption for Node.js. Declare what must hold, not which algorithm to call.
+template: splash
+hero:
+  tagline: Sign and encrypt against a policy that names the mathematical properties that must hold, so an advisory or a cryptanalysis result becomes a configuration change instead of a code change.
+  actions:
+    - text: Quick start
+      link: /counterpoise/quick-start/
+      icon: right-arrow
+    - text: How it works
+      link: /counterpoise/concepts/how-it-works/
+      variant: minimal
+    - text: GitHub
+      link: https://github.com/gregmking/counterpoise
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+Instead of `"Ed25519"` or `"ML-DSA-87"` scattered across a codebase, applications call `sign()`,
+`seal()` and `verify()` against a local policy, such as "two independent quantum-resistant
+assumption classes" or "nothing built on 256-bit curves". Every primitive is Node.js's own
+`node:crypto` (OpenSSL 3.5+, FIPS 203/204/205), with zero runtime dependencies and no custom
+cryptographic math.
+
+<CardGrid>
+  <Card title="Assumption diversity" icon="puzzle">
+    Policies count independent mathematical assumption classes, not algorithm names, so
+    `P-256 + P-384` never passes as two, and `P-384 + ML-KEM-1024` counts as one class against a
+    quantum adversary.
+  </Card>
+  <Card title="Failover without re-signing" icon="approve-check">
+    When an assumption class is in doubt, verifiers distrust it instead of rejecting it. A hedged
+    `ML-DSA + SLH-DSA` bundle keeps verifying on its `SLH-DSA` leg the moment the policy changes.
+  </Card>
+  <Card title="Batch signing" icon="rocket">
+    One `ML-DSA-87 + SLH-DSA` signature over an RFC 6962 Merkle root covers a whole release, with
+    proofs of a few hundred bytes per file. 1,000 files sign in about 0.6 s.
+  </Card>
+  <Card title="Migration you can see" icon="information">
+    Every check returns structured findings and a recommended action (`resign`, `rewrap` or
+    `reseal`), with audit mode and telemetry to measure a rollout before enforcing it.
+  </Card>
+</CardGrid>
+
+Each invariant has adversarial tests and language-agnostic conformance vectors. See
+[Guarantees and verification](/counterpoise/concepts/guarantees/). counterpoise is an **unaudited
+reference implementation**; read [Introduction](/counterpoise/introduction/#what-it-is-and-what-it-isnt)
+before using it for high-value secrets.

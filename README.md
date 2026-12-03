@@ -15,6 +15,9 @@ CNSA 2.0, or failing over to stateless hash-based signatures. Every primitive ru
 native `node:crypto` (Node 24.7+ or 26, OpenSSL 3.5+ FIPS 203/204/205), with zero runtime
 dependencies and zero custom cryptography.
 
+- **[Documentation](https://gregmking.github.io/counterpoise/):** quick start, concepts, guides
+  (release signing, policy files in CI, advisory response, record migration, authenticated
+  messages, KMS providers), CLI and policy reference, and the generated API reference.
 - **[Project page](https://gregmking.com/projects/counterpoise):** overview, design trade-offs, and
   benchmark figures.
 - **[Essay](https://gregmking.com/writing/cryptographic-assumptions-are-dependencies):** why
@@ -381,6 +384,8 @@ ready-to-use Cloud KMS `CryptoProvider` packages.
 
 ## Documentation
 
+- **Documentation site:** [gregmking.github.io/counterpoise](https://gregmking.github.io/counterpoise/),
+  built from [`website/`](website/) with Starlight and TypeDoc.
 - **Specification & threat model:** [`SPEC.md`](SPEC.md) (wire formats, canonical `LP` encoding,
   KEM combiner equations, RFC 6962 Merkle batching, `rewrap` vs. `reseal`, prior art, and threat
   model).
