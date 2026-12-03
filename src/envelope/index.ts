@@ -155,13 +155,13 @@ function sortRecipients<T extends { readonly keyId: string; readonly alg: KemAlg
  * Internal helper used by both seal() and rewrap() to wrap a 32-byte DEK
  * under a validated multi-family KEM grant.
  */
-export function wrapDekForGrant(
+export async function wrapDekForGrant(
   dek: Uint8Array,
   grantSpec: GrantSpec,
   context: string,
   policy: CryptoPolicy,
   provider: CryptoProvider,
-): EnvelopeGrant {
+): Promise<EnvelopeGrant> {
   if (grantSpec.recipients.length === 0) {
     throw new CounterpoiseCryptoError(`Grant "${grantSpec.grantId}" must have at least one KEM recipient`);
   }
@@ -201,7 +201,7 @@ export function wrapDekForGrant(
   const wireComponents: KemComponent[] = [];
 
   for (const recipient of sorted) {
-    const { enc, sharedSecret } = provider.encapsulate(recipient.alg, recipient.publicKeyDer);
+    const { enc, sharedSecret } = await provider.encapsulate(recipient.alg, recipient.publicKeyDer);
     sharedSecrets.push(sharedSecret);
     combinerInputs.push({
       keyId: recipient.keyId,
@@ -236,7 +236,10 @@ export function wrapDekForGrant(
 /**
  * Encrypt plaintext into a cp.env.v1 multi-family hybrid envelope.
  */
-export function seal(plaintext: Uint8Array | string, options: SealOptions): EncryptedEnvelope {
+export async function seal(
+  plaintext: Uint8Array | string,
+  options: SealOptions,
+): Promise<EncryptedEnvelope> {
   const provider = options.provider ?? defaultCryptoProvider();
   const context = options.context ?? "";
   const createdAt = options.createdAt ?? new Date().toISOString();
@@ -265,9 +268,10 @@ export function seal(plaintext: Uint8Array | string, options: SealOptions): Encr
   const aad = buildPayloadAad(context, "aes-256-gcm", "hkdf-sha384");
   const sealed = provider.aes256GcmSeal(dek, nonce, toBytes(plaintext), aad);
 
-  const grants = grantSpecs.map((spec) =>
-    wrapDekForGrant(dek, spec, context, options.policy, provider),
-  );
+  const grants: EnvelopeGrant[] = [];
+  for (const spec of grantSpecs) {
+    grants.push(await wrapDekForGrant(dek, spec, context, options.policy, provider));
+  }
 
   const envelope: EncryptedEnvelope = {
     v: "cp.env.v1",
@@ -448,7 +452,7 @@ export async function unwrapEnvelopeDek(
         const comp = grant.components[i]!;
         const priv = keys[i]!;
         const encBytes = decodeBase64Url(comp.enc, `enc(${comp.keyId})`);
-        const ss = provider.decapsulate(comp.alg, priv.privateKeyDer, encBytes, comp.keyId);
+        const ss = await provider.decapsulate(comp.alg, priv.privateKeyDer, encBytes, comp.keyId);
         sharedSecrets.push(ss);
         combinerInputs.push({
           keyId: comp.keyId,

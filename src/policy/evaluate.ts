@@ -2,9 +2,11 @@ import {
   getAlgorithm,
   getDistinctAssumptionClasses,
   getDistinctFamilies,
+  getDistinctQuantumResistantClasses,
   type AlgorithmId,
   type AlgorithmKind,
 } from "../registry/index.js";
+import { NON_OVERRIDABLE_FINDINGS } from "./types.js";
 import type {
   CryptoPolicy,
   KeyLifecycleDescriptor,
@@ -24,6 +26,22 @@ export interface EvaluatePolicyInput {
   readonly lifecycleStage?: LifecycleStage;
 }
 
+/**
+ * Select the rule set that applies to an operation at a lifecycle stage.
+ * verify falls back to signing, open falls back to encryption. When the stage is
+ * unknown, creation-side rules (signing / encryption) apply.
+ */
+export function rulesForStage(
+  policy: CryptoPolicy,
+  operation: AlgorithmKind,
+  stage?: LifecycleStage,
+): PolicyRuleSet | undefined {
+  if (operation === "sig") {
+    return stage === "verify" ? (policy.verification ?? policy.signing) : policy.signing;
+  }
+  return stage === "open" ? (policy.decryption ?? policy.encryption) : policy.encryption;
+}
+
 function resolveNowMs(now: Date | string | undefined): number {
   if (now === undefined) return Date.now();
   const ms = now instanceof Date ? now.getTime() : Date.parse(now);
@@ -39,8 +57,7 @@ function resolveNowMs(now: Date | string | undefined): number {
  */
 export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResult {
   const { operation, algorithms, policy, artifactBytes, keys, lifecycleStage } = input;
-  const rules: PolicyRuleSet | undefined =
-    operation === "sig" ? policy.signing : policy.encryption;
+  const rules = rulesForStage(policy, operation, lifecycleStage);
 
   const violations: PolicyFinding[] = [];
   const warnings: PolicyFinding[] = [];
@@ -48,6 +65,19 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResu
   const specs = algorithms.map((id) => getAlgorithm(id));
   const observedFamilies = getDistinctFamilies(algorithms);
   const observedAssumptionClasses = getDistinctAssumptionClasses(algorithms);
+
+  // Distrusted algorithms are still verified / decapsulated by callers, but are
+  // excluded from every rule that measures strength, diversity, or compliance.
+  const distrustedFamilySet = new Set(rules?.distrustedFamilies ?? []);
+  const distrustedClassSet = new Set(rules?.distrustedAssumptionClasses ?? []);
+  const isDistrusted = (id: AlgorithmId): boolean => {
+    const spec = getAlgorithm(id);
+    return distrustedFamilySet.has(spec.family) || distrustedClassSet.has(spec.assumptionClass);
+  };
+  const trustedAlgorithms = algorithms.filter((id) => !isDistrusted(id));
+  const trustedSpecs = trustedAlgorithms.map((id) => getAlgorithm(id));
+  const trustedAssumptionClasses = getDistinctAssumptionClasses(trustedAlgorithms);
+  const trustedQuantumResistantClasses = getDistinctQuantumResistantClasses(trustedAlgorithms);
 
   if (specs.length === 0) {
     violations.push({
@@ -134,18 +164,50 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResu
   }
 
   if (rules && specs.length > 0) {
+    for (const spec of specs) {
+      if (isDistrusted(spec.id)) {
+        warnings.push({
+          code: "DISTRUSTED_ALGORITHM",
+          severity: "warning",
+          message: `Algorithm "${spec.id}" (${spec.family}, ${spec.assumptionClass}) is distrusted under policy "${policy.id}"; it was checked but contributes nothing toward policy requirements.`,
+          algorithm: spec.id,
+          family: spec.family,
+          assumptionClass: spec.assumptionClass,
+        });
+      }
+    }
+
+    if (trustedSpecs.length === 0) {
+      violations.push({
+        code: "NO_TRUSTED_ALGORITHM",
+        severity: "violation",
+        message: `Every algorithm present (${algorithms.join(", ")}) is distrusted under policy "${policy.id}".`,
+      });
+    }
+
     if (
       rules.minDistinctAssumptionClasses !== undefined &&
-      observedAssumptionClasses.length < rules.minDistinctAssumptionClasses
+      trustedAssumptionClasses.length < rules.minDistinctAssumptionClasses
     ) {
       violations.push({
         code: "INSUFFICIENT_ASSUMPTION_DIVERSITY",
         severity: "violation",
-        message: `Policy "${policy.id}" requires at least ${rules.minDistinctAssumptionClasses} distinct mathematical assumption classes; observed ${observedAssumptionClasses.length} (${observedAssumptionClasses.join(", ")}).`,
+        message: `Policy "${policy.id}" requires at least ${rules.minDistinctAssumptionClasses} distinct trusted mathematical assumption classes; observed ${trustedAssumptionClasses.length} (${trustedAssumptionClasses.join(", ") || "none"}).`,
       });
     }
 
-    if (rules.requireQuantumResistant && !specs.some((s) => s.quantumResistant)) {
+    if (
+      rules.minDistinctQuantumResistantClasses !== undefined &&
+      trustedQuantumResistantClasses.length < rules.minDistinctQuantumResistantClasses
+    ) {
+      violations.push({
+        code: "INSUFFICIENT_QUANTUM_RESISTANT_DIVERSITY",
+        severity: "violation",
+        message: `Policy "${policy.id}" requires at least ${rules.minDistinctQuantumResistantClasses} distinct trusted quantum-resistant assumption classes; observed ${trustedQuantumResistantClasses.length} (${trustedQuantumResistantClasses.join(", ") || "none"}).`,
+      });
+    }
+
+    if (rules.requireQuantumResistant && !trustedSpecs.some((s) => s.quantumResistant)) {
       violations.push({
         code: "MISSING_QUANTUM_RESISTANCE",
         severity: "violation",
@@ -154,7 +216,7 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResu
     }
 
     if (rules.requireAllQuantumResistant) {
-      for (const spec of specs) {
+      for (const spec of trustedSpecs) {
         if (!spec.quantumResistant) {
           violations.push({
             code: "NON_QUANTUM_RESISTANT_PRESENT",
@@ -168,7 +230,7 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResu
       }
     }
 
-    if (rules.requireCnsa2 && !specs.some((s) => s.cnsa2Approved)) {
+    if (rules.requireCnsa2 && !trustedSpecs.some((s) => s.cnsa2Approved)) {
       violations.push({
         code: "MISSING_CNSA2",
         severity: "violation",
@@ -176,8 +238,8 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResu
       });
     }
 
-    if (rules.minNistSecurityLevel !== undefined) {
-      const maxLevel = Math.max(...specs.map((s) => s.nistSecurityLevel));
+    if (rules.minNistSecurityLevel !== undefined && trustedSpecs.length > 0) {
+      const maxLevel = Math.max(...trustedSpecs.map((s) => s.nistSecurityLevel));
       if (maxLevel < rules.minNistSecurityLevel) {
         violations.push({
           code: "INSUFFICIENT_NIST_LEVEL",
@@ -236,13 +298,13 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResu
     }
 
     if (rules.requiredAssumptionClasses !== undefined) {
-      const observedSet = new Set(observedAssumptionClasses);
+      const observedSet = new Set(trustedAssumptionClasses);
       for (const req of rules.requiredAssumptionClasses) {
         if (!observedSet.has(req)) {
           violations.push({
             code: "MISSING_REQUIRED_ASSUMPTION_CLASS",
             severity: "violation",
-            message: `Policy "${policy.id}" requires assumption class "${req}", which was not present.`,
+            message: `Policy "${policy.id}" requires trusted assumption class "${req}", which was not present.`,
             assumptionClass: req,
           });
         }
@@ -279,15 +341,21 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResu
   }
 
   const compliant = violations.length === 0;
-  const allowed = compliant || policy.mode === "audit";
+  const hasNonOverridable = violations.some((v) => NON_OVERRIDABLE_FINDINGS.includes(v.code));
+  const allowed = compliant || (policy.mode === "audit" && !hasNonOverridable);
   const hasCryptoUpgradeSignal =
     !compliant ||
-    warnings.some((w) => w.code === "DEPRECATED_FAMILY" || w.code === "KEY_EXPIRED");
+    warnings.some(
+      (w) =>
+        w.code === "DEPRECATED_FAMILY" ||
+        w.code === "KEY_EXPIRED" ||
+        w.code === "DISTRUSTED_ALGORITHM",
+    );
 
   const recommendedAction = determineUpgradeAction(
     operation,
     hasCryptoUpgradeSignal,
-    specs,
+    trustedSpecs,
   );
 
   const result: PolicyEvaluationResult = {
@@ -303,6 +371,10 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResu
     observedAlgorithms: [...algorithms],
     observedFamilies,
     observedAssumptionClasses,
+    trustedAlgorithms,
+    trustedAssumptionClasses,
+    trustedQuantumResistantClasses,
+    ...(lifecycleStage !== undefined ? { lifecycleStage } : {}),
     ...(artifactBytes !== undefined ? { artifactBytes } : {}),
   };
 
@@ -334,6 +406,8 @@ function determineUpgradeAction(
   if (!needsUpgrade) return "none";
   if (operation === "sig") return "resign";
 
+  // Only trusted quantum-resistant components protect the existing DEK; if none
+  // remain (classical-only grant, or every PQ component distrusted), reseal.
   const hasQuantumResistant = specs.some((s) => s.quantumResistant);
   return hasQuantumResistant ? "rewrap" : "reseal";
 }

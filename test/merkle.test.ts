@@ -147,7 +147,7 @@ describe("Merkle-amortized multi-family batch signing (mode: merkle-inclusion)",
 
   it("signs a batch once with ML-DSA-87 + SLH-DSA and verifies items both one-shot and cached", async () => {
     const policy = POLICY_PRESETS["multi-family-hedged"];
-    const batch = signBatch(releaseItems, {
+    const batch = await signBatch(releaseItems, {
       signers: [kMlDsa87.privateKey, kSlh128f.privateKey],
       policy,
       context: "release.v2",
@@ -197,7 +197,7 @@ describe("Merkle-amortized multi-family batch signing (mode: merkle-inclusion)",
     const provider = defaultCryptoProvider();
     const policy = POLICY_PRESETS["cnsa-2.0"];
     const raw = toBytes("large-firmware-image-streamed");
-    const batch = signBatch(
+    const batch = await signBatch(
       [{ itemId: "firmware.img", payloadDigest: provider.sha3_256(raw) }],
       { signers: [kMlDsa87.privateKey], policy, context: "firmware.v1" },
     );
@@ -213,7 +213,7 @@ describe("Merkle-amortized multi-family batch signing (mode: merkle-inclusion)",
 
   it("defeats item-swap attacks (I-8), tampered proofs, tampered treeSize, and mode confusion", async () => {
     const policy = POLICY_PRESETS["multi-family-hedged"];
-    const batch = signBatch(releaseItems, {
+    const batch = await signBatch(releaseItems, {
       signers: [kMlDsa87.privateKey, kSlh128f.privateKey],
       policy,
       context: "release.v2",
@@ -300,7 +300,7 @@ describe("Merkle-amortized multi-family batch signing (mode: merkle-inclusion)",
 
   it("upgrades an entire batch across policies via resignRoot() with zero proof changes (I-10)", async () => {
     // Start with a legacy Ed25519 root over 12 items
-    const batch = signBatch(releaseItems, {
+    const batch = await signBatch(releaseItems, {
       signers: [kEd.privateKey],
       policy: POLICY_PRESETS["legacy-2025"],
       context: "release.v2",
@@ -314,7 +314,7 @@ describe("Merkle-amortized multi-family batch signing (mode: merkle-inclusion)",
     // Upgrade #1: legacy-2025 -> multi-family-hedged (ML-DSA-87 + SLH-DSA-128f)
     const hedgedRoot = await resignRoot(batch.rootBundle, {
       resolveKey: ring,
-      readPolicy: POLICY_PRESETS["nsa-dec2026-transition"],
+      readPolicy: POLICY_PRESETS["legacy-2025"],
       targetPolicy: POLICY_PRESETS["multi-family-hedged"],
       newSigners: [kMlDsa87.privateKey, kSlh128f.privateKey],
       expectedContext: "release.v2",
@@ -351,9 +351,8 @@ describe("Merkle-amortized multi-family batch signing (mode: merkle-inclusion)",
     }
 
     // Policy error enforced when signBatch signers fail policy
-    assert.throws(
-      () =>
-        signBatch(releaseItems, {
+    await assert.rejects(
+      () => signBatch(releaseItems, {
           signers: [kEd.privateKey],
           policy: POLICY_PRESETS["cnsa-2.0"],
         }),

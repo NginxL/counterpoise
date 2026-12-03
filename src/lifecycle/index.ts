@@ -129,7 +129,8 @@ export function inspect(artifact: CounterpoiseArtifact): ArtifactInspection {
 
 /**
  * Evaluate a serialized artifact's declared algorithms against a local CryptoPolicy
- * without performing decryption or signature verification.
+ * without performing decryption or signature verification. Existing artifacts are
+ * judged by the policy's verify / open rules (falling back to signing / encryption).
  * For multi-grant envelopes, returns the evaluation of the best-scoring grant.
  */
 export function evaluateArtifact(
@@ -144,6 +145,7 @@ export function evaluateArtifact(
       algorithms: artifact.signatures.map((s) => s.alg),
       policy,
       artifactBytes: serializedBytes,
+      lifecycleStage: "verify",
     });
   }
 
@@ -154,6 +156,7 @@ export function evaluateArtifact(
       algorithms: grant.components.map((c) => c.alg),
       policy: silentPolicy,
       artifactBytes: serializedBytes,
+      lifecycleStage: "open",
     });
     const score =
       (preview.compliant ? 1000 : 0) -
@@ -170,6 +173,7 @@ export function evaluateArtifact(
     algorithms: best.grant.components.map((c) => c.alg),
     policy,
     artifactBytes: serializedBytes,
+    lifecycleStage: "open",
   });
 }
 
@@ -238,9 +242,12 @@ export async function rewrap(
     throw new CounterpoiseCryptoError("rewrap() requires either newRecipients or newGrants");
   }
 
-  const createdGrants: EnvelopeGrant[] = grantSpecs.map((spec) =>
-    wrapDekForGrant(dek, spec, envelope.context, options.targetPolicy, provider),
-  );
+  const createdGrants: EnvelopeGrant[] = [];
+  for (const spec of grantSpecs) {
+    createdGrants.push(
+      await wrapDekForGrant(dek, spec, envelope.context, options.targetPolicy, provider),
+    );
+  }
 
   const grants: EnvelopeGrant[] = options.preserveExistingGrants
     ? [...envelope.grants, ...createdGrants]
@@ -365,7 +372,7 @@ export async function resignRoot(
   }
 
   const rootDigest = decodeBase64Url(rootBundle.payloadDigest, "rootBundle.payloadDigest");
-  return signDigestBundle(
+  return (await signDigestBundle(
     rootDigest,
     {
       signers: options.newSigners,
@@ -374,5 +381,5 @@ export async function resignRoot(
       provider,
     },
     { mode: "merkle-inclusion", treeSize: rootBundle.treeSize },
-  ) as MerkleRootBundle;
+  )) as MerkleRootBundle;
 }

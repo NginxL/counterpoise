@@ -30,13 +30,28 @@ export const POLICY_PRESETS: Readonly<Record<BuiltinPolicyPresetName, CryptoPoli
   "nsa-dec2026-transition": {
     id: "nsa-dec2026-transition@2026-12",
     description:
-      "Transition policy reflecting Dec 2026 NSA/CISA/ONCD guidance: deprecates 256-bit curves (flagging lazy upgrade/reseal) while permitting P-384 stopgaps and NIST PQC.",
+      "Transition policy interpreting the Dec 2026 NSA advisory (which lists only P-384/P-521 among elliptic curves as CNSA-approved) and cryptographer readings that 256-bit curves may be weakened. New signatures and envelopes must include a quantum-resistant algorithm; RFC 10024-style hybrids such as X25519 + ML-KEM-768 remain allowed with a deprecation warning. Existing ecc-256 signatures are distrusted on verify (they must be co-signed by a trusted algorithm), while existing ecc-256 envelopes still open with a reseal recommendation.",
     mode: "enforce",
     signing: {
       minDistinctAssumptionClasses: 1,
+      requireQuantumResistant: true,
       deprecatedFamilies: ["ecc-256"],
     },
+    verification: {
+      // A classical-only Ed25519 / P-256 signature could be forged if 256-bit curves are
+      // classically weakened, and signer-supplied createdAt cannot prove it is old.
+      // Distrust ecc-256 so only bundles with a trusted co-signer (P-384, ML-DSA, SLH-DSA) verify.
+      minDistinctAssumptionClasses: 1,
+      distrustedFamilies: ["ecc-256"],
+    },
     encryption: {
+      // Sealing NEW data under classical-only KEMs is exactly the harvest-now-decrypt-later risk.
+      minDistinctAssumptionClasses: 1,
+      requireQuantumResistant: true,
+      deprecatedFamilies: ["ecc-256"],
+    },
+    decryption: {
+      // Existing archives must stay readable so they can be resealed.
       minDistinctAssumptionClasses: 1,
       deprecatedFamilies: ["ecc-256"],
     },
@@ -45,7 +60,7 @@ export const POLICY_PRESETS: Readonly<Record<BuiltinPolicyPresetName, CryptoPoli
   "cnsa-2.0": {
     id: "cnsa-2.0@2026-12",
     description:
-      "Strict NSA CNSA 2.0 alignment requiring quantum-resistant Level 5 CNSA 2.0 algorithms (ML-KEM-1024, ML-DSA-87) and disallowing classical elliptic curves.",
+      "CNSA 2.0 algorithm alignment requiring quantum-resistant Level 5 CNSA 2.0 algorithms (ML-KEM-1024, ML-DSA-87) and disallowing classical elliptic curves. Covers algorithm selection only: cp.v1 transcripts and Merkle trees use SHA3-256, which is not a CNSA 2.0 hash.",
     mode: "enforce",
     signing: {
       minDistinctAssumptionClasses: 1,
@@ -68,10 +83,11 @@ export const POLICY_PRESETS: Readonly<Record<BuiltinPolicyPresetName, CryptoPoli
   "multi-family-hedged": {
     id: "multi-family-hedged@2026-12",
     description:
-      "Orthogonal assumption-diversity policy requiring >= 2 independent mathematical assumption classes plus quantum resistance, disallowing 256-bit elliptic curves.",
+      "Assumption-diversity policy. Signatures need two independent QUANTUM-RESISTANT assumption classes (e.g. ML-DSA + SLH-DSA), so they survive a quantum or classical break of either. Envelopes need two assumption classes plus quantum resistance (e.g. P-384 + ML-KEM-1024): this hedges a classical break of ML-KEM, but against a quantum adversary only the lattice component remains, because no second standardized PQ KEM class ships in OpenSSL yet. Disallows 256-bit elliptic curves.",
     mode: "enforce",
     signing: {
       minDistinctAssumptionClasses: 2,
+      minDistinctQuantumResistantClasses: 2,
       requireQuantumResistant: true,
       minNistSecurityLevel: 3,
       disallowedFamilies: ["ecc-256"],
@@ -87,7 +103,7 @@ export const POLICY_PRESETS: Readonly<Record<BuiltinPolicyPresetName, CryptoPoli
   "hash-only-emergency": {
     id: "hash-only-emergency@2026-12",
     description:
-      "Emergency signing policy requiring stateless hash-based signatures (SLH-DSA) and disallowing both elliptic-curve and structured-lattice assumptions.",
+      "Emergency policy for a structured-lattice break. New signatures must be SLH-DSA only. On verify, module-lattice and elliptic-curve signatures are distrusted rather than rejected, so existing ML-DSA + SLH-DSA bundles keep verifying on their SLH-DSA leg (and are flagged for resign). Encryption falls back to Level 5 CNSA 2.0 ML-KEM, as no standardized non-lattice KEM ships natively yet.",
     mode: "enforce",
     signing: {
       minDistinctAssumptionClasses: 1,
@@ -95,6 +111,12 @@ export const POLICY_PRESETS: Readonly<Record<BuiltinPolicyPresetName, CryptoPoli
       requireAllQuantumResistant: true,
       requiredAssumptionClasses: ["hash-function"],
       disallowedAssumptionClasses: ["elliptic-curve-dlog", "module-lattice"],
+    },
+    verification: {
+      minDistinctAssumptionClasses: 1,
+      requireQuantumResistant: true,
+      requiredAssumptionClasses: ["hash-function"],
+      distrustedAssumptionClasses: ["elliptic-curve-dlog", "module-lattice"],
     },
     encryption: {
       // Pure hash-based KEMs are not standardized; fall back to Level 5 CNSA 2.0 KEM.
@@ -113,7 +135,9 @@ export interface CreatePolicyOptions {
   readonly mode?: PolicyMode;
   readonly extends?: BuiltinPolicyPresetName | CryptoPolicy;
   readonly signing?: PolicyRuleSet;
+  readonly verification?: PolicyRuleSet;
   readonly encryption?: PolicyRuleSet;
+  readonly decryption?: PolicyRuleSet;
   readonly revokedKeyIds?: readonly string[];
   readonly now?: Date | string;
   readonly allowExpiredKeysForHistoricalVerify?: boolean;
@@ -132,6 +156,16 @@ export function createPolicy(options: CreatePolicyOptions): CryptoPolicy {
 
   const signing = mergeRuleSets(base?.signing, options.signing);
   const encryption = mergeRuleSets(base?.encryption, options.encryption);
+  // Stage overrides inherit from the base's stage rules when present; otherwise they
+  // stay undefined so evaluation falls back to the merged signing / encryption rules.
+  const verification =
+    base?.verification !== undefined || options.verification !== undefined
+      ? mergeRuleSets(base?.verification ?? signing, options.verification)
+      : undefined;
+  const decryption =
+    base?.decryption !== undefined || options.decryption !== undefined
+      ? mergeRuleSets(base?.decryption ?? encryption, options.decryption)
+      : undefined;
   const description = options.description ?? base?.description;
   const revokedKeyIds =
     options.revokedKeyIds ?? base?.revokedKeyIds;
@@ -145,7 +179,9 @@ export function createPolicy(options: CreatePolicyOptions): CryptoPolicy {
     mode: options.mode ?? base?.mode ?? "enforce",
     ...(description !== undefined ? { description } : {}),
     ...(signing !== undefined ? { signing } : {}),
+    ...(verification !== undefined ? { verification } : {}),
     ...(encryption !== undefined ? { encryption } : {}),
+    ...(decryption !== undefined ? { decryption } : {}),
     ...(revokedKeyIds !== undefined ? { revokedKeyIds } : {}),
     ...(now !== undefined ? { now } : {}),
     ...(allowExpired !== undefined ? { allowExpiredKeysForHistoricalVerify: allowExpired } : {}),

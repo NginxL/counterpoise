@@ -167,11 +167,11 @@ function sortSigners<T extends SignerDescriptor>(items: readonly T[]): T[] {
 /**
  * Shared signing helper for both direct payloads and Merkle roots.
  */
-export function signDigestBundle(
+export async function signDigestBundle(
   digest: Uint8Array,
   options: SignOptions,
   modeSpec: { readonly mode: "direct" } | { readonly mode: "merkle-inclusion"; readonly treeSize: number },
-): SignatureBundle {
+): Promise<SignatureBundle> {
   const provider = options.provider ?? defaultCryptoProvider();
   const context = options.context ?? "";
   const createdAt = options.createdAt ?? new Date().toISOString();
@@ -222,7 +222,8 @@ export function signDigestBundle(
     alg: s.alg,
   }));
 
-  const signatures: SignatureEntry[] = sortedSigners.map((signer) => {
+  const signatures: SignatureEntry[] = [];
+  for (const signer of sortedSigners) {
     const transcript =
       modeSpec.mode === "direct"
         ? buildSignatureTranscript({
@@ -248,13 +249,13 @@ export function signDigestBundle(
             targetKeyId: signer.keyId,
             targetAlg: signer.alg,
           });
-    const rawSig = provider.sign(signer.alg, transcript, signer.privateKeyDer, signer.keyId);
-    return {
+    const rawSig = await provider.sign(signer.alg, transcript, signer.privateKeyDer, signer.keyId);
+    signatures.push({
       keyId: signer.keyId,
       alg: signer.alg,
       sig: encodeBase64Url(rawSig),
-    };
-  });
+    });
+  }
 
   const bundle: SignatureBundle =
     modeSpec.mode === "direct"
@@ -299,10 +300,13 @@ export function signDigestBundle(
  * Sign a payload using one or more cryptographic keys, enforcing the caller's
  * local CryptoPolicy and binding all signers into a canonical transcript.
  */
-export function sign(payload: Uint8Array | string, options: SignOptions): DirectSignatureBundle {
+export async function sign(
+  payload: Uint8Array | string,
+  options: SignOptions,
+): Promise<DirectSignatureBundle> {
   const provider = options.provider ?? defaultCryptoProvider();
   const payloadDigest = provider.sha3_256(toBytes(payload));
-  return signDigestBundle(payloadDigest, options, { mode: "direct" }) as DirectSignatureBundle;
+  return (await signDigestBundle(payloadDigest, options, { mode: "direct" })) as DirectSignatureBundle;
 }
 
 export interface SignatureCheckDetail {
@@ -544,7 +548,7 @@ export async function verifyBundleCore(
               targetKeyId: entry.keyId,
               targetAlg: entry.alg,
             });
-      const valid = provider.verify(entry.alg, transcript, pubKey.publicKeyDer, sigBytes);
+      const valid = await provider.verify(entry.alg, transcript, pubKey.publicKeyDer, sigBytes);
       if (!valid) {
         allValid = false;
         const reason = `Cryptographic signature verification failed for "${entry.keyId}" (${entry.alg})`;

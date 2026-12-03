@@ -4,13 +4,16 @@
  * Demonstrates Counterpoise's policy-driven lifecycle across four realistic phases:
  *   Phase 1 (2025):          App signs tokens (Ed25519) and seals records (X25519) under legacy-2025.
  *   Phase 2 (Dec 2, 2026):   NSA advisory lands -> operator flips config to nsa-dec2026-transition.
- *                            Zero code changes; legacy records still open/verify, emit deprecation
- *                            telemetry, and flag needsUpgrade (resign + reseal).
- *   Phase 3 (Lazy Upgrade):  On read, records are resigned (ML-DSA-87 + SLH-DSA-128s) and resealed
- *                            (ECDH-P384 + ML-KEM-1024), then policy tightens to multi-family-hedged.
- *                            Un-upgraded ecc-256 artifacts are now hard-rejected.
- *   Phase 4 (Future Shock):  Hypothetical lattice advisory -> operator flips signing policy to
- *                            hash-only-emergency without touching application code.
+ *                            Zero code changes. Legacy envelopes still open (flagged for reseal);
+ *                            classical-only Ed25519 signatures are distrusted on verify, because a
+ *                            forged one would look identical; new classical-only seals are blocked
+ *                            while RFC 10024-style X25519 + ML-KEM-768 hybrids are still allowed.
+ *   Phase 3 (Lazy Upgrade):  The publisher re-reads its own records from trusted storage, resigns
+ *                            (ML-DSA-87 + SLH-DSA-128s) and reseals (ECDH-P384 + ML-KEM-1024), then
+ *                            policy tightens to multi-family-hedged.
+ *   Phase 4 (Future Shock):  Hypothetical lattice advisory -> operator flips to hash-only-emergency.
+ *                            ML-DSA is distrusted, so hedged ML-DSA + SLH-DSA bundles keep verifying
+ *                            on their SLH-DSA leg, while lattice-only signatures fail.
  */
 import {
   CounterpoisePolicyError,
@@ -44,12 +47,12 @@ const customerRecord = JSON.stringify({ accountId: "acct_9941", ssnLast4: "4821"
 
 console.log("=== PHASE 1: 2025 Baseline (legacy-2025) ===");
 const legacyPolicy = POLICY_PRESETS["legacy-2025"];
-const legacySig = sign(webhookPayload, {
+const legacySig = await sign(webhookPayload, {
   signers: [kEd25519.privateKey],
   policy: legacyPolicy,
   context: "webhook.v1",
 });
-const legacyEnv = seal(customerRecord, {
+const legacyEnv = await seal(customerRecord, {
   recipients: [kX25519.publicKey],
   policy: legacyPolicy,
   context: "records.pii.v1",
@@ -75,12 +78,10 @@ const openedInTransition = await open(legacyEnv, {
   expectedContext: "records.pii.v1",
 });
 console.log(
-  "Legacy signature still accepted during rollout:",
+  "Legacy Ed25519-only signature trusted on verify:",
   verifiedInTransition.ok,
-  "| needsUpgrade:",
-  verifiedInTransition.policy?.needsUpgrade,
-  "| action:",
-  verifiedInTransition.policy?.recommendedAction,
+  "| violations:",
+  verifiedInTransition.policy?.violations.map((v) => v.code),
 );
 console.log(
   "Legacy envelope still opens during rollout:   ",
@@ -93,12 +94,28 @@ console.log(
 );
 console.log("Audit telemetry warnings captured:", auditLog.flatMap((e) => e.warnings).map((w) => w.code));
 
+const kMlKem768 = ring.generate("ml-kem-768", "kem-mlkem768-2026");
+try {
+  await seal(customerRecord, { recipients: [kX25519.publicKey], policy: transitionPolicy, context: "records.pii.v1" });
+} catch (err) {
+  if (!(err instanceof CounterpoisePolicyError)) throw err;
+  console.log("NEW X25519-only seal                      -> BLOCKED:", err.evaluation.violations.map((v) => v.code));
+}
+const hybridEnv = await seal(customerRecord, {
+  recipients: [kX25519.publicKey, kMlKem768.publicKey],
+  policy: transitionPolicy,
+  context: "records.pii.v1",
+});
+console.log("NEW X25519 + ML-KEM-768 hybrid seal       -> allowed:", inspect(hybridEnv).algorithms);
+
 console.log("\n=== PHASE 3: Lazy On-Read Upgrade -> Enforce multi-family-hedged ===");
 const hedgedPolicy = POLICY_PRESETS["multi-family-hedged"];
 
+// Re-signing vouches for the content, so the publisher reads its OWN legacy records from
+// trusted storage under legacy-2025; an Ed25519 signature alone no longer proves anything.
 const upgradedSig = await resign(webhookPayload, legacySig, {
   resolveKey: ring,
-  readPolicy: transitionPolicy,
+  readPolicy: legacyPolicy,
   targetPolicy: hedgedPolicy,
   newSigners: [kMlDsa87.privateKey, kSlh128s.privateKey],
   expectedContext: "webhook.v1",
@@ -142,7 +159,7 @@ console.log("\n=== PHASE 4: Hypothetical Structured-Lattice Advisory (hash-only-
 const emergencyPolicy = POLICY_PRESETS["hash-only-emergency"];
 
 // A lattice-only ML-DSA-87 signature is immediately blocked by policy flip:
-const latticeOnlySig = sign(webhookPayload, {
+const latticeOnlySig = await sign(webhookPayload, {
   signers: [kMlDsa87.privateKey],
   policy: POLICY_PRESETS["cnsa-2.0"],
   context: "webhook.v1",
@@ -154,8 +171,24 @@ const latticeCheck = await verify(webhookPayload, latticeOnlySig, {
 });
 console.log("Lattice-only ML-DSA-87 under hash-only-emergency -> ok:", latticeCheck.ok, "| violations:", latticeCheck.policy?.violations.map((v) => v.code));
 
+// The Phase 3 hedged bundle still verifies: ML-DSA is checked (anti-stripping) but distrusted,
+// and the SLH-DSA leg alone satisfies the emergency policy.
+const hedgedCheck = await verify(webhookPayload, upgradedSig, {
+  resolveKey: ring,
+  policy: emergencyPolicy,
+  expectedContext: "webhook.v1",
+});
+console.log(
+  "Hedged ML-DSA + SLH-DSA under hash-only-emergency -> ok:",
+  hedgedCheck.ok,
+  "| trusted:",
+  hedgedCheck.policy?.trustedAlgorithms,
+  "| action:",
+  hedgedCheck.policy?.recommendedAction,
+);
+
 // Issuing a fresh hash-only SLH-DSA signature satisfies emergency policy with zero code changes:
-const emergencySig = sign(webhookPayload, {
+const emergencySig = await sign(webhookPayload, {
   signers: [kSlh128s.privateKey],
   policy: emergencyPolicy,
   context: "webhook.v1",

@@ -131,7 +131,7 @@ function collectBatchFiles(targets: readonly string[], excludeDir?: string): Bat
   return items;
 }
 
-function runBench(): void {
+async function runBench(): Promise<void> {
   const payload = Buffer.alloc(1024, 0x42);
   const ring = new Keyring();
   const ed = ring.generate("ed25519", "bench-ed25519");
@@ -164,7 +164,7 @@ function runBench(): void {
     const t0 = performance.now();
     let bundle!: SignatureBundle;
     for (let i = 0; i < c.iters; i++) {
-      bundle = sign(payload, { signers: c.signers, policy: permissive, context: "bench" });
+      bundle = await sign(payload, { signers: c.signers, policy: permissive, context: "bench" });
     }
     const ms = (performance.now() - t0) / c.iters;
     const bytes = Buffer.byteLength(JSON.stringify(bundle), "utf8");
@@ -176,7 +176,7 @@ function runBench(): void {
     payload: Buffer.from(`release-artifact-${i}`),
   }));
   const tb0 = performance.now();
-  const batch = signBatch(batchItems, {
+  const batch = await signBatch(batchItems, {
     signers: [mldsa87.privateKey, slh128s.privateKey],
     policy: POLICY_PRESETS["multi-family-hedged"],
     context: "bench.batch",
@@ -204,7 +204,7 @@ function runBench(): void {
     const t0 = performance.now();
     let env!: EncryptedEnvelope;
     for (let i = 0; i < c.iters; i++) {
-      env = seal(payload, { recipients: c.recipients, policy: permissive, context: "bench" });
+      env = await seal(payload, { recipients: c.recipients, policy: permissive, context: "bench" });
     }
     const ms = (performance.now() - t0) / c.iters;
     const bytes = Buffer.byteLength(JSON.stringify(env), "utf8");
@@ -350,7 +350,7 @@ async function main(): Promise<void> {
       }
 
       const context = flags.get("context");
-      const result = signBatch(items, {
+      const result = await signBatch(items, {
         signers,
         policy,
         ...(context !== undefined ? { context } : {}),
@@ -491,7 +491,7 @@ async function main(): Promise<void> {
     }
 
     case "bench": {
-      runBench();
+      await runBench();
       return;
     }
 

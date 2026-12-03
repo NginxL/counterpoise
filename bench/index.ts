@@ -60,7 +60,7 @@ async function benchSigning(): Promise<void> {
 
     for (let i = 0; i < c.iters; i++) {
       const t0 = performance.now();
-      bundle = sign(payload, { signers: c.signers, policy, context: "bench.sig" });
+      bundle = await sign(payload, { signers: c.signers, policy, context: "bench.sig" });
       const t1 = performance.now();
       const res = await verify(payload, bundle, { resolveKey: ring, policy, expectedContext: "bench.sig" });
       const t2 = performance.now();
@@ -95,7 +95,7 @@ async function benchSigning(): Promise<void> {
     }));
 
     const t0 = performance.now();
-    const batch = signBatch(items, {
+    const batch = await signBatch(items, {
       signers: [mldsa87.privateKey, slh128s.privateKey],
       policy: hedgedPolicy,
       context: "bench.batch",
@@ -167,7 +167,7 @@ async function benchEnvelopes(): Promise<void> {
 
     for (let i = 0; i < c.iters; i++) {
       const t0 = performance.now();
-      env = seal(payload, { recipients: c.recipients, policy, context: "bench.env" });
+      env = await seal(payload, { recipients: c.recipients, policy, context: "bench.env" });
       const t1 = performance.now();
       const res = await open(env, { resolveKey: ring, policy, expectedContext: "bench.env" });
       const t2 = performance.now();

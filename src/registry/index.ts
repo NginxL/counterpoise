@@ -7,7 +7,22 @@ export type AssumptionClass =
   | "elliptic-curve-dlog"
   | "integer-factoring"
   | "module-lattice"
+  /**
+   * Plain (unstructured) LWE, e.g. FrodoKEM. Kept distinct from module-lattice: the
+   * Nov 2026 quantum algorithm targets low-rank module lattices over cyclotomic rings,
+   * while its companion reductions strengthened confidence in unstructured lattices.
+   * No registered algorithm uses this class yet (reserved for custom providers).
+   */
+  | "unstructured-lattice"
+  /** Code-based KEMs (HQC, Classic McEliece). Reserved until runtime support lands. */
+  | "code-based"
   | "hash-function";
+
+/** Assumption classes that a cryptographically relevant quantum computer is known to break (Shor). */
+export const QUANTUM_BROKEN_ASSUMPTION_CLASSES: readonly AssumptionClass[] = Object.freeze([
+  "elliptic-curve-dlog",
+  "integer-factoring",
+]);
 
 /**
  * Granular algorithm parameter families.
@@ -302,6 +317,20 @@ export function getDistinctAssumptionClasses(algs: readonly AlgorithmId[]): read
   const classes = new Set<AssumptionClass>();
   for (const id of algs) {
     classes.add(getAlgorithm(id).assumptionClass);
+  }
+  return [...classes];
+}
+
+/**
+ * Distinct assumption classes contributed only by quantum-resistant algorithms.
+ * This is the diversity that survives an adversary holding a quantum computer:
+ * P-384 + ML-KEM-1024 has two assumption classes but only one quantum-resistant class.
+ */
+export function getDistinctQuantumResistantClasses(algs: readonly AlgorithmId[]): readonly AssumptionClass[] {
+  const classes = new Set<AssumptionClass>();
+  for (const id of algs) {
+    const spec = getAlgorithm(id);
+    if (spec.quantumResistant) classes.add(spec.assumptionClass);
   }
   return [...classes];
 }

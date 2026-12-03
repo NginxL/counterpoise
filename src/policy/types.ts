@@ -24,7 +24,19 @@ export type PolicyFindingCode =
   | "ARTIFACT_EXCEEDS_SIZE_BUDGET"
   | "KEY_REVOKED"
   | "KEY_EXPIRED"
-  | "KEY_NOT_YET_VALID";
+  | "KEY_NOT_YET_VALID"
+  | "INSUFFICIENT_QUANTUM_RESISTANT_DIVERSITY"
+  | "DISTRUSTED_ALGORITHM"
+  | "NO_TRUSTED_ALGORITHM";
+
+/**
+ * Findings that block an operation even when the policy runs in "audit" mode.
+ * A revoked or not-yet-valid key is a key-custody decision, not a migration signal.
+ */
+export const NON_OVERRIDABLE_FINDINGS: readonly PolicyFindingCode[] = Object.freeze([
+  "KEY_REVOKED",
+  "KEY_NOT_YET_VALID",
+]);
 
 export interface PolicyFinding {
   readonly code: PolicyFindingCode;
@@ -44,8 +56,19 @@ export interface KeyLifecycleDescriptor {
 }
 
 export interface PolicyRuleSet {
-  /** Minimum number of distinct mathematical AssumptionClass values required. */
+  /**
+   * Minimum number of distinct mathematical AssumptionClass values required among
+   * TRUSTED algorithms. Hedges against a break of any single class by any adversary
+   * (for example, P-384 + ML-KEM-1024 survives a classical break of ML-KEM).
+   */
   readonly minDistinctAssumptionClasses?: number;
+  /**
+   * Minimum number of distinct assumption classes contributed by TRUSTED quantum-resistant
+   * algorithms. This is the diversity that survives a quantum adversary: P-384 + ML-KEM-1024
+   * counts 2 assumption classes but only 1 quantum-resistant class, because the same quantum
+   * computer that runs a quantum lattice attack also runs Shor against ECDLP.
+   */
+  readonly minDistinctQuantumResistantClasses?: number;
   /** At least one primitive in the artifact must be quantum-resistant. */
   readonly requireQuantumResistant?: boolean;
   /** Every primitive in the artifact must be quantum-resistant. */
@@ -65,7 +88,22 @@ export interface PolicyRuleSet {
    * and mark the artifact as needing upgrade (resign / reseal).
    */
   readonly deprecatedFamilies?: readonly AlgorithmFamily[];
+  /**
+   * Families whose signatures / KEM components are still checked cryptographically
+   * (so stripping protection and AEAD binding are preserved) but contribute NOTHING
+   * toward diversity, quantum-resistance, CNSA 2.0, NIST-level, or required-class rules.
+   * Emits a DISTRUSTED_ALGORITHM warning and flags needsUpgrade.
+   */
+  readonly distrustedFamilies?: readonly AlgorithmFamily[];
+  /**
+   * Assumption classes treated as distrusted (see distrustedFamilies). Use on the
+   * verification / decryption side during an emergency so existing hedged artifacts
+   * keep validating on their surviving leg, e.g. ML-DSA + SLH-DSA verifies on SLH-DSA
+   * alone once module-lattice is distrusted.
+   */
+  readonly distrustedAssumptionClasses?: readonly AssumptionClass[];
   readonly requiredAssumptionClasses?: readonly AssumptionClass[];
+  /** Assumption classes that reject the artifact outright if present at all. */
   readonly disallowedAssumptionClasses?: readonly AssumptionClass[];
   /** Optional serialized artifact size budget in bytes (e.g., 8192 for HTTP headers). */
   readonly maxArtifactBytes?: number;
@@ -94,8 +132,20 @@ export interface CryptoPolicy {
   readonly id: string;
   readonly description?: string;
   readonly mode: PolicyMode;
+  /** Rules applied when creating signatures (sign, signBatch, resign, resignRoot). */
   readonly signing?: PolicyRuleSet;
+  /**
+   * Rules applied when verifying existing signatures (verify, verifyRoot, verifyInclusion,
+   * policy-check of signature bundles). Defaults to `signing` when omitted.
+   */
+  readonly verification?: PolicyRuleSet;
+  /** Rules applied when creating envelopes and grants (seal, rewrap/reseal targets). */
   readonly encryption?: PolicyRuleSet;
+  /**
+   * Rules applied when opening existing envelopes (open, rewrap/reseal reads,
+   * policy-check of envelopes). Defaults to `encryption` when omitted.
+   */
+  readonly decryption?: PolicyRuleSet;
   /** Key IDs that are unconditionally rejected across sign, verify, seal, and open. */
   readonly revokedKeyIds?: readonly string[];
   /**
@@ -118,7 +168,10 @@ export interface PolicyEvaluationResult {
   readonly operation: AlgorithmKind;
   /** True iff there are zero hard policy violations. */
   readonly compliant: boolean;
-  /** True iff compliant OR policy.mode === "audit". */
+  /**
+   * True iff compliant, OR policy.mode === "audit" and no NON_OVERRIDABLE_FINDINGS
+   * (revoked / not-yet-valid keys) are present.
+   */
   readonly allowed: boolean;
   /** True iff the artifact violates the policy OR uses any deprecated family or expired key. */
   readonly needsUpgrade: boolean;
@@ -128,5 +181,13 @@ export interface PolicyEvaluationResult {
   readonly observedAlgorithms: readonly AlgorithmId[];
   readonly observedFamilies: readonly AlgorithmFamily[];
   readonly observedAssumptionClasses: readonly AssumptionClass[];
+  /** Algorithms that count toward policy rules (observed minus distrusted). */
+  readonly trustedAlgorithms: readonly AlgorithmId[];
+  /** Distinct assumption classes among trusted algorithms. */
+  readonly trustedAssumptionClasses: readonly AssumptionClass[];
+  /** Distinct assumption classes among trusted quantum-resistant algorithms. */
+  readonly trustedQuantumResistantClasses: readonly AssumptionClass[];
+  /** The lifecycle stage whose rule set was applied, when known. */
+  readonly lifecycleStage?: LifecycleStage;
   readonly artifactBytes?: number;
 }

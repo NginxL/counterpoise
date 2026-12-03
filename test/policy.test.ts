@@ -66,10 +66,12 @@ describe("policy evaluation engine", () => {
       onAuditEvent: (evt) => events.push(evt),
     });
 
+    // Opening an existing X25519-only envelope still works, flagged for reseal
     const kemRes = evaluatePolicy({
       operation: "kem",
       algorithms: ["x25519"],
       policy,
+      lifecycleStage: "open",
     });
     assert.equal(kemRes.compliant, true);
     assert.equal(kemRes.allowed, true);
@@ -83,6 +85,7 @@ describe("policy evaluation engine", () => {
       operation: "kem",
       algorithms: ["x25519", "ml-kem-768"],
       policy,
+      lifecycleStage: "open",
     });
     assert.equal(hybridRes.needsUpgrade, true);
     assert.equal(hybridRes.recommendedAction, "rewrap");

@@ -37,7 +37,7 @@ describe("multi-family hybrid envelope encryption (cp.env.v1)", () => {
     ];
 
     for (const recipients of configs) {
-      const env = seal(secret, {
+      const env = await seal(secret, {
         recipients,
         policy: permissive,
         context: "db.secret.v1",
@@ -55,13 +55,13 @@ describe("multi-family hybrid envelope encryption (cp.env.v1)", () => {
     const hedged = POLICY_PRESETS["multi-family-hedged"];
 
     // Single-family ML-KEM-1024 fails hedged diversity requirement (only 1 assumption class)
-    assert.throws(
+    await assert.rejects(
       () => seal(secret, { recipients: [kMlKem1024.publicKey], policy: hedged }),
       CounterpoisePolicyError,
     );
 
     // P-384 + ML-KEM-1024 satisfies hedged policy (ECDLP + Module-Lattice, Level 5, no ecc-256)
-    const env = seal(secret, {
+    const env = await seal(secret, {
       recipients: [kP384.publicKey, kMlKem1024.publicKey],
       policy: hedged,
       context: "vault.v1",
@@ -79,7 +79,7 @@ describe("multi-family hybrid envelope encryption (cp.env.v1)", () => {
   });
 
   it("never releases plaintext when an envelope violates enforced open() policy", async () => {
-    const legacyEnv = seal(secret, {
+    const legacyEnv = await seal(secret, {
       recipients: [kX25519.publicKey],
       policy: POLICY_PRESETS["legacy-2025"],
     });
@@ -95,7 +95,7 @@ describe("multi-family hybrid envelope encryption (cp.env.v1)", () => {
   });
 
   it("defeats KEM component stripping, ciphertext tampering, and context tampering", async () => {
-    const env = seal(secret, {
+    const env = await seal(secret, {
       recipients: [kP384.publicKey, kMlKem1024.publicKey],
       policy: POLICY_PRESETS["multi-family-hedged"],
       context: "vault.v1",
@@ -160,7 +160,7 @@ describe("multi-family hybrid envelope encryption (cp.env.v1)", () => {
   });
 
   it("distinguishes rewrap() (preserves payload ciphertext) from reseal() (fresh DEK & ciphertext)", async () => {
-    const legacyEnv = seal(secret, {
+    const legacyEnv = await seal(secret, {
       recipients: [kX25519.publicKey],
       policy: POLICY_PRESETS["legacy-2025"],
       context: "records.v1",
@@ -208,7 +208,7 @@ describe("multi-family hybrid envelope encryption (cp.env.v1)", () => {
   });
 
   it("prefers the strongest compliant grant in multi-grant migration envelopes", async () => {
-    const dualGrant = seal(secret, {
+    const dualGrant = await seal(secret, {
       grants: [
         { grantId: "legacy-x25519", recipients: [kX25519.publicKey] },
         { grantId: "hedged-2026", recipients: [kP384.publicKey, kMlKem1024.publicKey] },

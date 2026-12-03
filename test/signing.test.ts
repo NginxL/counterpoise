@@ -26,7 +26,7 @@ describe("multi-family signing (cp.sig.v1)", () => {
   it("signs and verifies across classical, lattice, and hash-based algorithms", async () => {
     const permissive = POLICY_PRESETS["legacy-2025"];
     for (const kp of [kEd, kP256, kP384, kMlDsa65, kMlDsa87, kSlh128s, kSlh128f]) {
-      const bundle = sign(payload, {
+      const bundle = await sign(payload, {
         signers: [kp.privateKey],
         policy: permissive,
         context: "test.roundtrip",
@@ -44,7 +44,7 @@ describe("multi-family signing (cp.sig.v1)", () => {
   it("signs and verifies dual-family ML-DSA-87 + SLH-DSA-128f under multi-family-hedged", async () => {
     const policy = POLICY_PRESETS["multi-family-hedged"];
     // Intentionally pass signers in reverse order to verify canonical sorting
-    const bundle = sign(payload, {
+    const bundle = await sign(payload, {
       signers: [kSlh128f.privateKey, kMlDsa87.privateKey],
       policy,
       context: "release.v1",
@@ -68,10 +68,9 @@ describe("multi-family signing (cp.sig.v1)", () => {
     assert.equal(res.policy?.compliant, true);
   });
 
-  it("blocks non-compliant signing upfront in enforce mode", () => {
-    assert.throws(
-      () =>
-        sign(payload, {
+  it("blocks non-compliant signing upfront in enforce mode", async () => {
+    await assert.rejects(
+      () => sign(payload, {
           signers: [kEd.privateKey],
           policy: POLICY_PRESETS["cnsa-2.0"],
         }),
@@ -80,7 +79,7 @@ describe("multi-family signing (cp.sig.v1)", () => {
   });
 
   it("defeats signature-stripping attacks even under a permissive verifier policy", async () => {
-    const bundle = sign(payload, {
+    const bundle = await sign(payload, {
       signers: [kMlDsa87.privateKey, kSlh128f.privateKey],
       policy: POLICY_PRESETS["multi-family-hedged"],
       context: "release.v1",
@@ -104,7 +103,7 @@ describe("multi-family signing (cp.sig.v1)", () => {
   });
 
   it("defeats header tampering, context replay, payload tampering, and policy-ID spoofing", async () => {
-    const bundle = sign(payload, {
+    const bundle = await sign(payload, {
       signers: [kMlDsa87.privateKey],
       policy: POLICY_PRESETS["cnsa-2.0"],
       context: "webhook.v1",
@@ -141,7 +140,7 @@ describe("multi-family signing (cp.sig.v1)", () => {
     assert.equal(badPayload.cryptoValid, false);
 
     // Untrusted header policyId spoofing: Ed25519 bundle with spoofed cnsa-2.0 policyId
-    const edBundle = sign(payload, {
+    const edBundle = await sign(payload, {
       signers: [kEd.privateKey],
       policy: POLICY_PRESETS["legacy-2025"],
       context: "webhook.v1",
@@ -157,7 +156,7 @@ describe("multi-family signing (cp.sig.v1)", () => {
   });
 
   it("rejects unsorted signatures and padded base64url encodings", async () => {
-    const bundle = sign(payload, {
+    const bundle = await sign(payload, {
       signers: [kMlDsa87.privateKey, kSlh128f.privateKey],
       policy: POLICY_PRESETS["multi-family-hedged"],
     });
@@ -183,14 +182,25 @@ describe("multi-family signing (cp.sig.v1)", () => {
   });
 
   it("upgrades a legacy bundle via resign()", async () => {
-    const legacy = sign(payload, {
+    const legacy = await sign(payload, {
       signers: [kEd.privateKey],
       policy: POLICY_PRESETS["legacy-2025"],
       context: "audit.log",
     });
+    // Under the transition preset, an Ed25519-only bundle is no longer trusted on verify:
+    // a 256-bit-curve signature could be forged, and createdAt cannot prove it is old.
+    const transitionRead = await verify(payload, legacy, {
+      resolveKey: ring,
+      policy: POLICY_PRESETS["nsa-dec2026-transition"],
+      expectedContext: "audit.log",
+    });
+    assert.equal(transitionRead.ok, false);
+    assert.ok(transitionRead.policy?.violations.some((v) => v.code === "NO_TRUSTED_ALGORITHM"));
+
+    // The publisher vouches for its own legacy artifacts by reading them under legacy-2025.
     const upgraded = await resign(payload, legacy, {
       resolveKey: ring,
-      readPolicy: POLICY_PRESETS["nsa-dec2026-transition"],
+      readPolicy: POLICY_PRESETS["legacy-2025"],
       targetPolicy: POLICY_PRESETS["multi-family-hedged"],
       newSigners: [kMlDsa87.privateKey, kSlh128f.privateKey],
       expectedContext: "audit.log",

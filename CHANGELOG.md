@@ -2,6 +2,27 @@
 
 All notable changes to `counterpoise` are documented in this file.
 
+## [0.3.0] - 2026-12-03
+
+### Breaking
+- **Async signing and sealing.** `sign()`, `seal()`, `signBatch()`, `signDigestBundle()`, and `wrapDekForGrant()` now return Promises. `CryptoProvider.sign`, `verify`, `encapsulate`, and `decapsulate` may return Promises and are always awaited, so providers can call AWS KMS, GCP Cloud KMS, Azure Key Vault, Vault Transit, or PKCS#11 bridges. Synchronous providers such as `NodeCryptoProvider` keep working unchanged.
+- **Revocation is non-overridable.** `KEY_REVOKED` and `KEY_NOT_YET_VALID` now block `sign`, `verify`, `seal`, and `open` even when `policy.mode === "audit"`. Previously audit mode allowed revoked keys, contradicting I-11.
+- **`nsa-dec2026-transition` is stage-aware.** New `Ed25519`-only signatures and `X25519`-only envelopes are refused (a quantum-resistant algorithm is required; RFC 10024-style hybrids remain allowed). Existing `ecc-256`-only signatures are distrusted on verify. Existing `ecc-256` envelopes still open with a `reseal` recommendation. Re-sign legacy artifacts by reading them under `legacy-2025` from trusted storage.
+- **`multi-family-hedged` signatures** now also require two quantum-resistant assumption classes, so `P-384 + ML-DSA-87` no longer qualifies.
+- `evaluateArtifact()`, `needsUpgrade()`, and `counterpoise policy-check` judge existing artifacts with the `verification` / `decryption` rules.
+
+### Added
+- **Stage-specific rule sets:** optional `verification` and `decryption` on `CryptoPolicy` (defaulting to `signing` / `encryption`), merged by `createPolicy()`, plus the `rulesForStage()` helper.
+- **Distrusted algorithms (I-12):** `distrustedFamilies` and `distrustedAssumptionClasses`. Distrusted signatures and KEM components are still checked cryptographically but contribute nothing toward policy rules (`DISTRUSTED_ALGORITHM` warning, `NO_TRUSTED_ALGORITHM` violation).
+- **`hash-only-emergency` failover without re-signing:** on verify, module-lattice and ECDLP signatures are distrusted rather than rejected, so existing `ML-DSA + SLH-DSA` bundles and Merkle roots keep verifying on the `SLH-DSA` leg.
+- **Quantum-resistant diversity (I-2):** the `minDistinctQuantumResistantClasses` rule, `getDistinctQuantumResistantClasses()`, `QUANTUM_BROKEN_ASSUMPTION_CLASSES`, and the `trustedAlgorithms` / `trustedAssumptionClasses` / `trustedQuantumResistantClasses` result fields.
+- Reserved `unstructured-lattice` (FrodoKEM) and `code-based` (HQC, Classic McEliece) assumption classes.
+- `test/policy-semantics.test.ts` (15 tests; 54 total), a truly async remote-KMS example, and updated advisory-drill and batch demos showing distrust-based failover.
+
+### Changed
+- Preset descriptions, README, and SPEC now describe `nsa-dec2026-transition` as an interpretation of the advisory, note that `cnsa-2.0` covers algorithm selection only (`cp.v1` uses `SHA3-256`), state that `P-384 + ML-KEM-1024` is one quantum-resistant class, and document that `cp.env.v1` is not sender-authenticated.
+- The `cp.sig.v1`, `cp.proof.v1`, and `cp.env.v1` wire formats and conformance vectors are unchanged.
+
 ## [0.2.1] - 2026-12-03
 
 ### Added

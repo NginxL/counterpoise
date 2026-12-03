@@ -29,7 +29,7 @@ const artifacts: BatchItem[] = Array.from({ length: 100 }, (_, i) => ({
 
 console.log("=== 1. Sign 100 release artifacts ONCE with ML-DSA-87 + SLH-DSA-128s ===");
 const t0 = performance.now();
-const batch = signBatch(artifacts, {
+const batch = await signBatch(artifacts, {
   signers: [kMlDsa87.privateKey, kSlh128s.privateKey],
   policy: POLICY_PRESETS["multi-family-hedged"],
   context: "release.v2.0.0",
@@ -80,7 +80,17 @@ for (let i = 0; i < 100; i++) {
 }
 console.log(`Verified ${verifiedCount}/100 artifacts in ${(performance.now() - tv0).toFixed(2)} ms total`);
 
-console.log("\n=== 4. Emergency policy failover (resignRoot -> hash-only-emergency) ===");
+console.log("\n=== 4. Emergency policy failover (hash-only-emergency) ===");
+// Verifiers flip policy first: the existing hedged root keeps verifying on its SLH-DSA leg.
+const hedgedUnderEmergency = await verifyRoot(batch.rootBundle, {
+  resolveKey: ring,
+  policy: POLICY_PRESETS["hash-only-emergency"],
+  expectedContext: "release.v2.0.0",
+});
+console.log(
+  `Existing hedged root under hash-only-emergency: ok=${hedgedUnderEmergency.ok}, trusted=${hedgedUnderEmergency.policy?.trustedAlgorithms.join("+")}, action=${hedgedUnderEmergency.policy?.recommendedAction}`,
+);
+// Publishers then resign the root at their own pace with zero proof churn.
 const emergencyRoot = await resignRoot(batch.rootBundle, {
   resolveKey: ring,
   readPolicy: POLICY_PRESETS["multi-family-hedged"],

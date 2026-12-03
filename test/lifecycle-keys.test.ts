@@ -27,12 +27,12 @@ describe("key revocation & validity windows (I-11)", () => {
     const kKem = ring.generate("ml-kem-1024", "kem-revoked-1");
 
     const baseCnsa = POLICY_PRESETS["cnsa-2.0"];
-    const bundle = sign("payload", { signers: [kSig.privateKey], policy: baseCnsa });
-    const batch = signBatch([{ itemId: "a.bin", payload: "a" }], {
+    const bundle = await sign("payload", { signers: [kSig.privateKey], policy: baseCnsa });
+    const batch = await signBatch([{ itemId: "a.bin", payload: "a" }], {
       signers: [kSig.privateKey],
       policy: baseCnsa,
     });
-    const env = seal("secret", { recipients: [kKem.publicKey], policy: baseCnsa });
+    const env = await seal("secret", { recipients: [kKem.publicKey], policy: baseCnsa });
 
     const revokedPolicy = createPolicy({
       extends: "cnsa-2.0",
@@ -40,7 +40,7 @@ describe("key revocation & validity windows (I-11)", () => {
     });
 
     // sign() blocked
-    assert.throws(
+    await assert.rejects(
       () => sign("new", { signers: [kSig.privateKey], policy: revokedPolicy }),
       CounterpoisePolicyError,
     );
@@ -56,7 +56,7 @@ describe("key revocation & validity windows (I-11)", () => {
     assert.ok(verRoot.policy?.violations.some((v) => v.code === "KEY_REVOKED"));
 
     // seal() blocked
-    assert.throws(
+    await assert.rejects(
       () => seal("new-secret", { recipients: [kKem.publicKey], policy: revokedPolicy }),
       CounterpoisePolicyError,
     );
@@ -91,17 +91,17 @@ describe("key revocation & validity windows (I-11)", () => {
     const expiredClock = createPolicy({ extends: "cnsa-2.0", now: "2026-12-03T00:00:00.000Z" });
 
     // Before notBefore -> rejected
-    assert.throws(
+    await assert.rejects(
       () => sign("hello", { signers: [kSig.privateKey], policy: tooEarlyClock }),
       CounterpoisePolicyError,
     );
 
     // Within window -> succeeds
-    const bundle = sign("hello", { signers: [kSig.privateKey], policy: activeClock });
-    const env = seal("archived-secret", { recipients: [kKemOld.publicKey], policy: activeClock });
+    const bundle = await sign("hello", { signers: [kSig.privateKey], policy: activeClock });
+    const env = await seal("archived-secret", { recipients: [kKemOld.publicKey], policy: activeClock });
 
     // After notAfter -> sign(), verify(), and seal() rejected
-    assert.throws(
+    await assert.rejects(
       () => sign("hello", { signers: [kSig.privateKey], policy: expiredClock }),
       CounterpoisePolicyError,
     );
@@ -120,7 +120,7 @@ describe("key revocation & validity windows (I-11)", () => {
     assert.ok(histVer.policy?.warnings.some((w) => w.code === "KEY_EXPIRED"));
 
     // seal() to expired key rejected
-    assert.throws(
+    await assert.rejects(
       () => seal("new", { recipients: [kKemOld.publicKey], policy: expiredClock }),
       CounterpoisePolicyError,
     );
@@ -175,14 +175,14 @@ describe("key revocation & validity windows (I-11)", () => {
     const kemHandle = kms.provision("ml-kem-1024", "kms://kem-1");
     const policy = POLICY_PRESETS["cnsa-2.0"];
 
-    const bundle = sign("kms-msg", { signers: [sigHandle], policy, provider: kms });
+    const bundle = await sign("kms-msg", { signers: [sigHandle], policy, provider: kms });
     const ver = await verify("kms-msg", bundle, {
       resolveKey: () => ({ keyId: sigHandle.keyId, alg: sigHandle.alg, publicKeyDer: sigHandle.publicKeyDer }),
       policy,
     });
     assert.equal(ver.ok, true);
 
-    const env = seal("kms-secret", {
+    const env = await seal("kms-secret", {
       recipients: [{ keyId: kemHandle.keyId, alg: kemHandle.alg, publicKeyDer: kemHandle.publicKeyDer }],
       policy,
     });

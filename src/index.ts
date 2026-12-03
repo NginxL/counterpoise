@@ -15,9 +15,11 @@ export { CounterpoiseCryptoError, CounterpoisePolicyError } from "./errors.js";
 
 export {
   ALGORITHM_REGISTRY,
+  QUANTUM_BROKEN_ASSUMPTION_CLASSES,
   getAlgorithm,
   getDistinctAssumptionClasses,
   getDistinctFamilies,
+  getDistinctQuantumResistantClasses,
   getKemAlgorithm,
   getSigAlgorithm,
   isKemAlgorithm,
@@ -48,6 +50,7 @@ export {
   type EvaluatePolicyInput,
   type KeyLifecycleDescriptor,
   type LifecycleStage,
+  rulesForStage,
   type PolicyEvaluationResult,
   type PolicyFinding,
   type PolicyFindingCode,
@@ -65,6 +68,7 @@ export type {
   EncapsulateResult,
   KeyPair,
   KeyValidityWindow,
+  MaybePromise,
   PrivateKeyRecord,
   PrivateKeyResolver,
   PublicKeyRecord,

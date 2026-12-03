@@ -385,16 +385,16 @@ export interface SignBatchResult {
  * (mode: "merkle-inclusion") and produce a compact cp.proof.v1 inclusion proof
  * for each item. Amortizes SLH-DSA / ML-DSA signing across N files.
  */
-export function signBatch(
+export async function signBatch(
   items: readonly BatchItem[],
   options: SignOptions,
-): SignBatchResult {
+): Promise<SignBatchResult> {
   const provider = options.provider ?? defaultCryptoProvider();
   const tree = buildMerkleTree(items, provider);
-  const rootBundle = signDigestBundle(tree.root, options, {
+  const rootBundle = (await signDigestBundle(tree.root, options, {
     mode: "merkle-inclusion",
     treeSize: tree.treeSize,
-  }) as MerkleRootBundle;
+  })) as MerkleRootBundle;
 
   return {
     rootBundle,

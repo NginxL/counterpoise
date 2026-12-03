@@ -1,5 +1,8 @@
 import type { AlgorithmId, KemAlgorithmId, SigAlgorithmId } from "../registry/index.js";
 
+/** A value or a promise of it. Private-key operations may cross a network (KMS/HSM). */
+export type MaybePromise<T> = T | Promise<T>;
+
 export interface KeyValidityWindow {
   /** Optional ISO-8601 UTC timestamp before which this key must not be used. */
   readonly notBefore?: string;
@@ -72,6 +75,11 @@ export type PrivateKeyResolver = (
  *
  * `keyId` is passed alongside `privateKeyDer` on private-key operations so KMS/HSM
  * providers can sign or decapsulate without ever exporting raw private key material.
+ *
+ * Asymmetric operations (sign, verify, encapsulate, decapsulate) may return a Promise so
+ * they can call AWS KMS, GCP Cloud KMS, Azure Key Vault, Vault Transit, or a PKCS#11
+ * bridge. Hashing, HKDF, AEAD, and randomness stay synchronous and local: the symmetric
+ * DEK/KEK never leaves the process.
  */
 export interface CryptoProvider {
   readonly name: string;
@@ -83,23 +91,23 @@ export interface CryptoProvider {
     transcript: Uint8Array,
     privateKeyDer: Uint8Array,
     keyId?: string,
-  ): Uint8Array;
+  ): MaybePromise<Uint8Array>;
 
   verify(
     alg: SigAlgorithmId,
     transcript: Uint8Array,
     publicKeyDer: Uint8Array,
     signature: Uint8Array,
-  ): boolean;
+  ): MaybePromise<boolean>;
 
-  encapsulate(alg: KemAlgorithmId, recipientPublicKeyDer: Uint8Array): EncapsulateResult;
+  encapsulate(alg: KemAlgorithmId, recipientPublicKeyDer: Uint8Array): MaybePromise<EncapsulateResult>;
 
   decapsulate(
     alg: KemAlgorithmId,
     recipientPrivateKeyDer: Uint8Array,
     enc: Uint8Array,
     keyId?: string,
-  ): Uint8Array;
+  ): MaybePromise<Uint8Array>;
 
   sha3_256(data: Uint8Array): Uint8Array;
 

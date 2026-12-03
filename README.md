@@ -35,7 +35,7 @@ liability:
 
 | Event (Nov–Dec 2026) | What shifted | Why hardcoded algorithms fail |
 | :--- | :--- | :--- |
-| **NSA / CISA / ONCD advisory** (Dec 2) | Private frontier-AI disclosures prompted urgent retirement of non-CNSA curves (notably 256-bit ECC: `P-256`, `X25519`, `Ed25519`) ahead of CNSA 2.0 gates. | Rotating off a deprecated curve family requires code edits, wire-format changes, and risky big-bang data migrations. |
+| **NSA advisory + ONCD/NSA/CISA joint statement** (Dec 1–2) | Citing private frontier-AI disclosures, NSA told national security system owners to move to PQC immediately and to inventory algorithms outside CNSA 1.0/2.0. Among elliptic curves only `P-384`/`P-521` are approved, which leaves out `P-256`, `X25519`, and `Ed25519`. The joint statement says there is no "immediate and widespread threat"; cryptographers read the list as a possible classical weakness in 256-bit curves. | Rotating off a deprecated curve family requires code edits, wire-format changes, and risky big-bang data migrations. |
 | **Anthropic lattice papers** (Nov 30) | AI-assisted theoretical quantum attacks targeted structured module lattices (`ML-KEM` / `ML-DSA`). Zero practical impact today, yet asymptotic margins moved faster than software lifecycles. | Betting exclusively on one algebraic family leaves no clean path to hedge with hash-based signatures (`SLH-DSA`) or fail over if confidence erodes further. |
 | **Fake diversity in ad-hoc hybrids** | Pairing `P-256 + P-384` looks like two algorithms, yet both reduce to the same elliptic-curve discrete logarithm problem. | Algorithm-name allowlists cannot express mathematical independence. |
 
@@ -58,7 +58,7 @@ Sign a single manifest—or amortize one `ML-DSA-87 + SLH-DSA` root signature ac
 release artifacts with compact ~560–700 B inclusion proofs (`mode: "merkle-inclusion"`):
 
 ```ts
-import { Keyring, POLICY_PRESETS, resignRoot, signBatch, verifyInclusion } from 'counterpoise';
+import { Keyring, POLICY_PRESETS, resignRoot, signBatch, verifyInclusion, verifyRoot } from 'counterpoise';
 
 const ring = new Keyring();
 const latticeKey = ring.generate('ml-dsa-87', 'sig-lattice-2026');
@@ -66,7 +66,7 @@ const hashKey = ring.generate('slh-dsa-sha2-128s', 'sig-hash-2026');
 const policy = POLICY_PRESETS['multi-family-hedged'];
 
 // Pay ML-DSA-87 + SLH-DSA signing cost ONCE for the entire batch:
-const batch = signBatch(
+const batch = await signBatch(
   [
     { itemId: 'dist/app-linux-arm64.tar.gz', payload: linuxTarball },
     { itemId: 'dist/app-darwin-arm64.tar.gz', payload: macTarball },
@@ -88,7 +88,16 @@ const res = await verifyInclusion(
 );
 // res.ok === true, res.inclusionValid === true
 
-// Need an emergency policy failover later? Re-sign ONE root — all existing proofs stay valid:
+// Lattices fall on a Tuesday? Verifiers flip to hash-only-emergency, which DISTRUSTS ML-DSA
+// rather than rejecting it: this hedged root keeps verifying on its SLH-DSA leg right away.
+const stillValid = await verifyRoot(batch.rootBundle, {
+  resolveKey: ring,
+  policy: POLICY_PRESETS['hash-only-emergency'],
+  expectedContext: 'release.v2',
+});
+// stillValid.ok === true, stillValid.policy.trustedAlgorithms === ['slh-dsa-sha2-128s']
+
+// Publishers then re-sign ONE root at their own pace; all existing proofs stay valid:
 const emergencyRoot = await resignRoot(batch.rootBundle, {
   resolveKey: ring,
   readPolicy: policy,
@@ -100,9 +109,14 @@ const emergencyRoot = await resignRoot(batch.rootBundle, {
 
 ### Live advisory transition & lazy on-read `reseal`
 
-When an advisory deprecates `ecc-256`, flip the policy configuration without rewriting application
-code. Existing records still open during transition, emit deprecation telemetry, and trigger lazy
-on-read migration with an explicit `reseal` (fresh DEK + nonce against Harvest-Now-Decrypt-Later):
+When an advisory flags `ecc-256`, flip the policy configuration without rewriting application
+code. Policies apply different rules to *creating* and *accepting* artifacts. Under
+`nsa-dec2026-transition`, new `X25519`-only envelopes and `Ed25519`-only signatures are refused,
+while `X25519 + ML-KEM-768` hybrids are still allowed. Existing envelopes still open, emit
+deprecation telemetry, and trigger lazy on-read migration with an explicit `reseal` (fresh DEK and
+nonce, so the stored copy no longer depends on the classical KEM). Existing `Ed25519`-only
+signatures are *distrusted* on verify, because a forged one would look identical and `createdAt`
+cannot prove its age:
 
 ```ts
 import { POLICY_PRESETS, createPolicy, open, reseal } from 'counterpoise';
@@ -173,7 +187,7 @@ flowchart LR
 | Invariant | Meaning |
 | :--- | :--- |
 | I-1 No signature stripping | Deleting any signature entry from a multi-family bundle invalidates all remaining signatures, even under a permissive verifier policy |
-| I-2 No fake diversity | Two algorithms sharing an `AssumptionClass` (e.g. `P-256 + P-384`) never satisfy `minDistinctAssumptionClasses >= 2` |
+| I-2 No fake diversity | Two algorithms sharing an `AssumptionClass` (e.g. `P-256 + P-384`) never satisfy `minDistinctAssumptionClasses >= 2`, and classical classes never satisfy `minDistinctQuantumResistantClasses` (`P-384 + ML-KEM-1024` counts as one quantum-resistant class) |
 | I-3 Local policy always wins | Spoofing `policyId` in a wire header cannot bypass the verifier's or opener's local policy |
 | I-4 KEM component binding | Stripping a KEM component, flipping 1 bit in ML-KEM ciphertext, or swapping `context` fails wrap/payload authentication |
 | I-5 No plaintext leak on rejection | `open()` enforces policy before returning plaintext; rejected grants throw `CounterpoisePolicyError` |
@@ -182,9 +196,11 @@ flowchart LR
 | I-8 No item swapping in batches | `itemId` is hashed directly into each leaf; presenting file A's bytes + proof under file B's `expectedItemId` fails |
 | I-9 No unbalanced-tree forgery | RFC 6962 binary splitting never duplicates odd leaves (CVE-2012-2459) and binds `treeSize` into `T_sig` |
 | I-10 Zero-proof-churn policy upgrade | `resignRoot()` upgrades an entire batch's signing policy with one signature while every original `cp.proof.v1` remains valid |
-| I-11 Key revocation & validity windows | `revokedKeyIds` hard-blocks all operations; expired keys are rejected on `sign`/`verify`/`seal`, while `open()` warns and flags `needsUpgrade` so archives can still be `reseal()`ed |
+| I-11 Key revocation & validity windows | `revokedKeyIds` and not-yet-valid keys hard-block all operations, even in `audit` mode; expired keys are rejected on `sign`/`verify`/`seal`, while `open()` warns and flags `needsUpgrade` so archives can still be `reseal()`ed |
+| I-12 Distrusted classes never satisfy policy | A distrusted family or assumption class is still verified (stripping protection holds) but never counts toward diversity, quantum-resistance, CNSA, NIST-level, or required-class rules; a bundle with nothing trusted fails with `NO_TRUSTED_ALGORITHM` |
+| I-13 Creation is stricter than acceptance | Stage-specific `signing` / `verification` / `encryption` / `decryption` rules let a policy refuse new classical-only artifacts, distrust existing classical-only signatures, and still open existing classical envelopes for `reseal()` |
 
-Every invariant has unit and adversarial tests in [`test/`](test/) (39 tests across 9 suites), plus
+Every invariant has unit and adversarial tests in [`test/`](test/) (54 tests across 14 suites), plus
 language-agnostic conformance fixtures in
 [`vectors/cp-v1-conformance.json`](vectors/cp-v1-conformance.json) and
 [`vectors/cp-v1-merkle-conformance.json`](vectors/cp-v1-merkle-conformance.json).
@@ -272,10 +288,14 @@ Five versioned presets ship out of the box and can be extended via `createPolicy
 | Preset | Purpose |
 | :--- | :--- |
 | `legacy-2025` | Pre-2026 baseline permitting `ecc-256` for migration tests and benchmarks |
-| `nsa-dec2026-transition` | Deprecates `ecc-256` (emits warnings + flags `resign` / `reseal`); permits `P-384` and NIST PQC |
-| `cnsa-2.0` | Enforces Level 5 CNSA 2.0 (`ML-KEM-1024`, `ML-DSA-87`); disallows classical curves |
-| `multi-family-hedged` | Requires `>= 2` distinct `AssumptionClass`es + quantum resistance; disallows `ecc-256` |
-| `hash-only-emergency` | Emergency signing preset requiring `SLH-DSA` and disallowing both ECDLP and lattices |
+| `nsa-dec2026-transition` | One interpretation of the Dec 2026 NSA advisory: new artifacts must include a PQ algorithm (RFC 10024-style `X25519 + ML-KEM-768` hybrids allowed); `ecc-256`-only signatures distrusted on verify; `ecc-256` envelopes still open and are flagged for `reseal` |
+| `cnsa-2.0` | CNSA 2.0 *algorithm* alignment (`ML-KEM-1024`, `ML-DSA-87`, Level 5, no classical curves). `cp.v1` transcripts use `SHA3-256`, so artifacts are not CNSA 2.0-conformant end to end |
+| `multi-family-hedged` | Signatures need `>= 2` quantum-resistant assumption classes (`ML-DSA + SLH-DSA`); envelopes need `>= 2` classes + PQ (`P-384 + ML-KEM-1024`, which hedges a classical ML-KEM break only); disallows `ecc-256` |
+| `hash-only-emergency` | Lattice-break response: new signatures `SLH-DSA` only; on verify, lattice and ECDLP signatures are distrusted, so hedged bundles keep verifying on their `SLH-DSA` leg |
+
+Each preset can set separate `signing` / `verification` and `encryption` / `decryption` rules, and
+`createPolicy({ extends, verification: {...} })` overrides any of them, for example to opt back
+into warn-only legacy verification during a rollout.
 
 The companion CLI inspects artifacts, batch-signs release directories, and acts as a CI policy gate:
 
@@ -293,7 +313,7 @@ counterpoise bench
 
 ## Status
 
-`0.2.1` is an **unaudited reference implementation** (ESM-only, zero runtime dependencies). It is
+`0.3.0` is an **unaudited reference implementation** (ESM-only, zero runtime dependencies). It is
 built for evaluation, prototyping, CI policy checks, and architectural reference; seek independent
 cryptographic review before relying on a new wire format (`cp.sig.v1` / `cp.env.v1`) for high-value
 production secrets.
@@ -305,22 +325,29 @@ Known costs and boundaries:
   `CryptoProvider`.
 - **Key custody belongs in a KMS/HSM.** `Keyring` is a convenience helper for tests, demos, and
   CLIs. Production keys should stay inside AWS KMS, GCP Cloud KMS, Vault, or an HSM via a custom
-  `CryptoProvider` (see [`examples/custom-kms-provider.ts`](examples/custom-kms-provider.ts) —
-  `sign()` and `decapsulate()` pass `keyId` so raw private keys never need to be exported).
+  `CryptoProvider`. Provider `sign`, `verify`, `encapsulate`, and `decapsulate` may be async (the
+  library awaits them), and `sign()` / `decapsulate()` receive `keyId`, so raw private keys never
+  need to be exported (see [`examples/custom-kms-provider.ts`](examples/custom-kms-provider.ts),
+  which signs and decapsulates over a simulated network boundary).
+- **Envelopes are not sender-authenticated.** Like HPKE base mode, anyone with the recipients'
+  public keys can create a `cp.env.v1` envelope, and `createdAt` / `policyId` are unauthenticated.
+  Sign the plaintext with `cp.sig.v1` for webhooks and tokens that need to prove who sent them.
 - **Single-artifact `SLH-DSA` cost.** When payloads cannot be batched (e.g., an individual HTTP
   request or cookie), `ML-DSA-87 + SLH-DSA` still adds 17–29 KB per signature; use `signBatch`
   whenever signing releases, container layers, or manifests of multiple files.
 - **`resignRoot()` provenance boundary.** Upgrading a Merkle root under a stricter policy hardens
   it against future attacks with zero proof churn, but cannot cure an already-compromised legacy
   key unless source artifacts are independently verified or re-hashed.
-- **No non-lattice post-quantum KEM yet.** `hash-only-emergency` eliminates lattice assumptions for
-  *signing*, while encryption falls back to `ML-KEM-1024` until NIST finalizes code-based `HQC` and
-  OpenSSL ships it natively.
+- **One post-quantum KEM class today.** Every registered PQ KEM is `module-lattice`, so envelope
+  diversity against a *quantum* adversary is one class (`P-384 + ML-KEM-1024` hedges a classical
+  ML-KEM break only). `hash-only-emergency` removes lattice assumptions for *signing*, while
+  encryption falls back to `ML-KEM-1024`. The `unstructured-lattice` (FrodoKEM) and `code-based`
+  (HQC) classes are reserved for when runtime support lands.
 - **Application-layer scope.** Counterpoise secures envelopes, tokens, webhooks, and artifacts, not
   TLS or SSH transport handshakes.
 
-Next: code-based `HQC` as a second post-quantum KEM class once standardized in OpenSSL, and
-ready-to-use Cloud KMS / WebCrypto `CryptoProvider` packages.
+Next: a second post-quantum KEM class (`HQC` or FrodoKEM) once available in the runtime,
+`--policy-file` support in the CLI, and ready-to-use Cloud KMS `CryptoProvider` packages.
 
 ## Documentation
 
@@ -340,7 +367,7 @@ ready-to-use Cloud KMS / WebCrypto `CryptoProvider` packages.
 npm install
 npm run build
 npm run typecheck
-npm test            # 39 unit, adversarial, key-lifecycle, conformance-vector, and CLI tests
+npm test            # 54 unit, adversarial, key-lifecycle, conformance-vector, and CLI tests
 npm run demo        # 4-phase Tuesday Advisory Drill
 npm run demo:batch  # 100-artifact Merkle batch signing + resignRoot failover
 npm run demo:kms    # non-exportable KMS/HSM CryptoProvider boundary demo

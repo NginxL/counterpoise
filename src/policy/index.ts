@@ -1,4 +1,4 @@
-export { evaluatePolicy, type EvaluatePolicyInput } from "./evaluate.js";
+export { evaluatePolicy, rulesForStage, type EvaluatePolicyInput } from "./evaluate.js";
 export {
   POLICY_PRESETS,
   createPolicy,
