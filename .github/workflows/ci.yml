@@ -50,3 +50,6 @@ jobs:
 
       - name: Advisory drill smoke test
         run: npm run demo
+
+      - name: Release batch signing smoke test
+        run: npm run demo:batch

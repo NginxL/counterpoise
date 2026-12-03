@@ -34,9 +34,10 @@ export interface SignatureEntry {
   readonly sig: string;
 }
 
-export interface SignatureBundle {
+export type SignatureMode = "direct" | "merkle-inclusion";
+
+export interface DirectSignatureBundle {
   readonly v: "cp.sig.v1";
-  /** "direct" in v0.1; "merkle-inclusion" reserved for v0.2 batch signing. */
   readonly mode: "direct";
   readonly context: string;
   /** Informational policy ID used when signing. Verifiers always enforce local policy. */
@@ -48,27 +49,61 @@ export interface SignatureBundle {
   readonly signatures: readonly SignatureEntry[];
 }
 
+export interface MerkleRootBundle {
+  readonly v: "cp.sig.v1";
+  readonly mode: "merkle-inclusion";
+  readonly context: string;
+  /** Informational policy ID used when signing. Verifiers always enforce local policy. */
+  readonly policyId: string;
+  readonly createdAt: string;
+  readonly payloadHashAlg: "sha3-256";
+  /** Unpadded base64url 32-byte RFC 6962 SHA3-256 Merkle root. */
+  readonly payloadDigest: string;
+  /** Total number of leaves committed in the Merkle tree (>= 1). */
+  readonly treeSize: number;
+  readonly signatures: readonly SignatureEntry[];
+}
+
+export type SignatureBundle = DirectSignatureBundle | MerkleRootBundle;
+
 export interface SignerDescriptor {
   readonly keyId: string;
   readonly alg: SigAlgorithmId;
 }
 
-export interface BuildSignatureTranscriptInput {
-  readonly mode: "direct";
-  readonly context: string;
-  readonly policyId: string;
-  readonly createdAt: string;
-  readonly payloadHashAlg: "sha3-256";
-  readonly payloadDigest: Uint8Array;
-  readonly sortedSigners: readonly SignerDescriptor[];
-  readonly targetKeyId: string;
-  readonly targetAlg: SigAlgorithmId;
-}
+export type BuildSignatureTranscriptInput =
+  | {
+      readonly mode: "direct";
+      readonly context: string;
+      readonly policyId: string;
+      readonly createdAt: string;
+      readonly payloadHashAlg: "sha3-256";
+      readonly payloadDigest: Uint8Array;
+      readonly sortedSigners: readonly SignerDescriptor[];
+      readonly targetKeyId: string;
+      readonly targetAlg: SigAlgorithmId;
+    }
+  | {
+      readonly mode: "merkle-inclusion";
+      readonly context: string;
+      readonly policyId: string;
+      readonly createdAt: string;
+      readonly payloadHashAlg: "sha3-256";
+      readonly payloadDigest: Uint8Array;
+      readonly treeSize: number;
+      readonly sortedSigners: readonly SignerDescriptor[];
+      readonly targetKeyId: string;
+      readonly targetAlg: SigAlgorithmId;
+    };
 
 /**
  * Construct the deterministic, domain-separated binary transcript signed by
  * a specific signer within a cp.sig.v1 bundle. Commits to the complete sorted
  * signer set to prevent signature stripping and algorithm substitution.
+ *
+ * For mode === "direct", the binary encoding is identical to v0.1.0.
+ * For mode === "merkle-inclusion", U32BE(treeSize) is bound immediately after
+ * LP(payloadDigest) so an attacker cannot reinterpret a subtree as a full tree.
  */
 export function buildSignatureTranscript(input: BuildSignatureTranscriptInput): Uint8Array {
   const parts: Uint8Array[] = [
@@ -79,8 +114,16 @@ export function buildSignatureTranscript(input: BuildSignatureTranscriptInput): 
     lpStr(input.createdAt),
     lpStr(input.payloadHashAlg),
     lp(input.payloadDigest),
-    u32be(input.sortedSigners.length),
   ];
+
+  if (input.mode === "merkle-inclusion") {
+    if (!Number.isInteger(input.treeSize) || input.treeSize < 1) {
+      throw new RangeError(`Invalid Merkle treeSize: ${input.treeSize}`);
+    }
+    parts.push(u32be(input.treeSize));
+  }
+
+  parts.push(u32be(input.sortedSigners.length));
 
   for (const signer of input.sortedSigners) {
     const spec = getSigAlgorithm(signer.alg);
@@ -122,13 +165,22 @@ function sortSigners<T extends SignerDescriptor>(items: readonly T[]): T[] {
 }
 
 /**
- * Sign a payload using one or more cryptographic keys, enforcing the caller's
- * local CryptoPolicy and binding all signers into a canonical transcript.
+ * Shared signing helper for both direct payloads and Merkle roots.
  */
-export function sign(payload: Uint8Array | string, options: SignOptions): SignatureBundle {
+export function signDigestBundle(
+  digest: Uint8Array,
+  options: SignOptions,
+  modeSpec: { readonly mode: "direct" } | { readonly mode: "merkle-inclusion"; readonly treeSize: number },
+): SignatureBundle {
   const provider = options.provider ?? defaultCryptoProvider();
   const context = options.context ?? "";
   const createdAt = options.createdAt ?? new Date().toISOString();
+
+  if (digest.byteLength !== 32) {
+    throw new CounterpoiseCryptoError(
+      `Expected 32-byte SHA3-256 digest, got ${digest.byteLength} bytes`,
+    );
+  }
 
   if (options.signers.length === 0) {
     throw new CounterpoiseCryptoError("At least one signer key is required");
@@ -145,7 +197,6 @@ export function sign(payload: Uint8Array | string, options: SignOptions): Signat
   const sortedSigners = sortSigners(options.signers);
   const algs = sortedSigners.map((s) => s.alg);
 
-  // Pre-evaluate against local signing policy before spending CPU on SLH-DSA/ML-DSA
   const preEval = evaluatePolicy({
     operation: "sig",
     algorithms: algs,
@@ -159,24 +210,37 @@ export function sign(payload: Uint8Array | string, options: SignOptions): Signat
     );
   }
 
-  const payloadDigest = provider.sha3_256(toBytes(payload));
   const descriptors: SignerDescriptor[] = sortedSigners.map((s) => ({
     keyId: s.keyId,
     alg: s.alg,
   }));
 
   const signatures: SignatureEntry[] = sortedSigners.map((signer) => {
-    const transcript = buildSignatureTranscript({
-      mode: "direct",
-      context,
-      policyId: options.policy.id,
-      createdAt,
-      payloadHashAlg: "sha3-256",
-      payloadDigest,
-      sortedSigners: descriptors,
-      targetKeyId: signer.keyId,
-      targetAlg: signer.alg,
-    });
+    const transcript =
+      modeSpec.mode === "direct"
+        ? buildSignatureTranscript({
+            mode: "direct",
+            context,
+            policyId: options.policy.id,
+            createdAt,
+            payloadHashAlg: "sha3-256",
+            payloadDigest: digest,
+            sortedSigners: descriptors,
+            targetKeyId: signer.keyId,
+            targetAlg: signer.alg,
+          })
+        : buildSignatureTranscript({
+            mode: "merkle-inclusion",
+            context,
+            policyId: options.policy.id,
+            createdAt,
+            payloadHashAlg: "sha3-256",
+            payloadDigest: digest,
+            treeSize: modeSpec.treeSize,
+            sortedSigners: descriptors,
+            targetKeyId: signer.keyId,
+            targetAlg: signer.alg,
+          });
     const rawSig = provider.sign(signer.alg, transcript, signer.privateKeyDer);
     return {
       keyId: signer.keyId,
@@ -185,18 +249,30 @@ export function sign(payload: Uint8Array | string, options: SignOptions): Signat
     };
   });
 
-  const bundle: SignatureBundle = {
-    v: "cp.sig.v1",
-    mode: "direct",
-    context,
-    policyId: options.policy.id,
-    createdAt,
-    payloadHashAlg: "sha3-256",
-    payloadDigest: encodeBase64Url(payloadDigest),
-    signatures,
-  };
+  const bundle: SignatureBundle =
+    modeSpec.mode === "direct"
+      ? {
+          v: "cp.sig.v1",
+          mode: "direct",
+          context,
+          policyId: options.policy.id,
+          createdAt,
+          payloadHashAlg: "sha3-256",
+          payloadDigest: encodeBase64Url(digest),
+          signatures,
+        }
+      : {
+          v: "cp.sig.v1",
+          mode: "merkle-inclusion",
+          context,
+          policyId: options.policy.id,
+          createdAt,
+          payloadHashAlg: "sha3-256",
+          payloadDigest: encodeBase64Url(digest),
+          treeSize: modeSpec.treeSize,
+          signatures,
+        };
 
-  // Emit size-budget warning if maxArtifactBytes is configured
   if (options.policy.signing?.maxArtifactBytes !== undefined) {
     const artifactBytes = Buffer.byteLength(JSON.stringify(bundle), "utf8");
     if (artifactBytes > options.policy.signing.maxArtifactBytes) {
@@ -210,6 +286,16 @@ export function sign(payload: Uint8Array | string, options: SignOptions): Signat
   }
 
   return bundle;
+}
+
+/**
+ * Sign a payload using one or more cryptographic keys, enforcing the caller's
+ * local CryptoPolicy and binding all signers into a canonical transcript.
+ */
+export function sign(payload: Uint8Array | string, options: SignOptions): DirectSignatureBundle {
+  const provider = options.provider ?? defaultCryptoProvider();
+  const payloadDigest = provider.sha3_256(toBytes(payload));
+  return signDigestBundle(payloadDigest, options, { mode: "direct" }) as DirectSignatureBundle;
 }
 
 export interface SignatureCheckDetail {
@@ -240,11 +326,22 @@ export interface VerifyResult {
   readonly policy?: PolicyEvaluationResult;
 }
 
-function validateBundleStructure(bundle: unknown): bundle is SignatureBundle {
+export function validateBundleStructure(
+  bundle: unknown,
+  expectedMode?: SignatureMode,
+): bundle is SignatureBundle {
   if (!bundle || typeof bundle !== "object") return false;
   const b = bundle as Record<string, unknown>;
   if (b["v"] !== "cp.sig.v1") return false;
-  if (b["mode"] !== "direct") return false;
+  const mode = b["mode"];
+  if (mode !== "direct" && mode !== "merkle-inclusion") return false;
+  if (expectedMode !== undefined && mode !== expectedMode) return false;
+  if (mode === "merkle-inclusion") {
+    const ts = b["treeSize"];
+    if (typeof ts !== "number" || !Number.isInteger(ts) || ts < 1 || ts > 0xffffffff) {
+      return false;
+    }
+  }
   if (typeof b["context"] !== "string") return false;
   if (typeof b["policyId"] !== "string") return false;
   if (typeof b["createdAt"] !== "string") return false;
@@ -263,14 +360,15 @@ function validateBundleStructure(bundle: unknown): bundle is SignatureBundle {
 }
 
 /**
- * Verify a cp.sig.v1 SignatureBundle against a payload, public key resolver,
- * and the verifier's LOCAL CryptoPolicy.
+ * Shared cryptographic and policy verification core for both direct bundles
+ * and Merkle root bundles.
  */
-export async function verify(
-  payload: Uint8Array | string,
+export async function verifyBundleCore(
   bundle: SignatureBundle,
   options: VerifyOptions,
-): Promise<VerifyResult> {
+  expectedMode: SignatureMode,
+  expectedPayload?: Uint8Array | string,
+): Promise<VerifyResult & { readonly decodedDigest?: Uint8Array }> {
   const provider = options.provider ?? defaultCryptoProvider();
 
   if (!validateBundleStructure(bundle)) {
@@ -280,6 +378,20 @@ export async function verify(
       reason: "Malformed cp.sig.v1 signature bundle structure",
       context: "",
       declaredPolicyId: "",
+      signatures: [],
+    };
+  }
+
+  if (bundle.mode !== expectedMode) {
+    return {
+      ok: false,
+      cryptoValid: false,
+      reason:
+        expectedMode === "direct"
+          ? 'Expected mode "direct"; use verifyRoot() or verifyInclusion() for "merkle-inclusion" bundles'
+          : 'Expected mode "merkle-inclusion"; use verify() for "direct" bundles',
+      context: bundle.context,
+      declaredPolicyId: bundle.policyId,
       signatures: [],
     };
   }
@@ -316,6 +428,9 @@ export async function verify(
   let declaredDigest: Uint8Array;
   try {
     declaredDigest = decodeBase64Url(bundle.payloadDigest, "payloadDigest");
+    if (declaredDigest.byteLength !== 32) {
+      throw new Error(`Invalid payloadDigest byte length: expected 32, got ${declaredDigest.byteLength}`);
+    }
   } catch (err) {
     return {
       ok: false,
@@ -327,16 +442,18 @@ export async function verify(
     };
   }
 
-  const computedDigest = provider.sha3_256(toBytes(payload));
-  if (!constantTimeEqual(declaredDigest, computedDigest)) {
-    return {
-      ok: false,
-      cryptoValid: false,
-      reason: "Payload digest mismatch",
-      context: bundle.context,
-      declaredPolicyId: bundle.policyId,
-      signatures: [],
-    };
+  if (expectedPayload !== undefined) {
+    const computedDigest = provider.sha3_256(toBytes(expectedPayload));
+    if (!constantTimeEqual(declaredDigest, computedDigest)) {
+      return {
+        ok: false,
+        cryptoValid: false,
+        reason: "Payload digest mismatch",
+        context: bundle.context,
+        declaredPolicyId: bundle.policyId,
+        signatures: [],
+      };
+    }
   }
 
   const resolver: PublicKeyResolver =
@@ -389,17 +506,31 @@ export async function verify(
 
     try {
       const sigBytes = decodeBase64Url(entry.sig, `sig(${entry.keyId})`);
-      const transcript = buildSignatureTranscript({
-        mode: bundle.mode,
-        context: bundle.context,
-        policyId: bundle.policyId,
-        createdAt: bundle.createdAt,
-        payloadHashAlg: bundle.payloadHashAlg,
-        payloadDigest: declaredDigest,
-        sortedSigners: descriptors,
-        targetKeyId: entry.keyId,
-        targetAlg: entry.alg,
-      });
+      const transcript =
+        bundle.mode === "direct"
+          ? buildSignatureTranscript({
+              mode: "direct",
+              context: bundle.context,
+              policyId: bundle.policyId,
+              createdAt: bundle.createdAt,
+              payloadHashAlg: bundle.payloadHashAlg,
+              payloadDigest: declaredDigest,
+              sortedSigners: descriptors,
+              targetKeyId: entry.keyId,
+              targetAlg: entry.alg,
+            })
+          : buildSignatureTranscript({
+              mode: "merkle-inclusion",
+              context: bundle.context,
+              policyId: bundle.policyId,
+              createdAt: bundle.createdAt,
+              payloadHashAlg: bundle.payloadHashAlg,
+              payloadDigest: declaredDigest,
+              treeSize: bundle.treeSize,
+              sortedSigners: descriptors,
+              targetKeyId: entry.keyId,
+              targetAlg: entry.alg,
+            });
       const valid = provider.verify(entry.alg, transcript, pubKey.publicKeyDer, sigBytes);
       if (!valid) {
         allValid = false;
@@ -465,6 +596,7 @@ export async function verify(
       declaredPolicyId: bundle.policyId,
       signatures: details,
       policy: policyResult,
+      decodedDigest: declaredDigest,
     };
   }
 
@@ -475,5 +607,24 @@ export async function verify(
     declaredPolicyId: bundle.policyId,
     signatures: details,
     policy: policyResult,
+    decodedDigest: declaredDigest,
   };
+}
+
+/**
+ * Verify a direct cp.sig.v1 SignatureBundle against a payload, public key resolver,
+ * and the verifier's LOCAL CryptoPolicy.
+ */
+export async function verify(
+  payload: Uint8Array | string,
+  bundle: SignatureBundle,
+  options: VerifyOptions,
+): Promise<VerifyResult> {
+  const { decodedDigest: _digest, ...result } = await verifyBundleCore(
+    bundle,
+    options,
+    "direct",
+    payload,
+  );
+  return result;
 }

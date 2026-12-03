@@ -1,8 +1,8 @@
 # Counterpoise Protocol & Policy Specification (`cp.v1`)
 
-**Status:** Draft (`v0.1.0`)  
+**Status:** Active (`v0.2.0`)  
 **Target Runtime Reference:** Node.js ≥ 26.0.0 (OpenSSL ≥ 3.5 native `node:crypto`, zero runtime dependencies)  
-**Portability:** Wire formats, canonical transcripts, KEM combiners, policy schemas, and conformance vectors are language-agnostic.
+**Portability:** Wire formats, canonical transcripts, KEM combiners, Merkle trees, policy schemas, and conformance vectors are language-agnostic.
 
 ---
 
@@ -318,10 +318,73 @@ interface CryptoPolicy {
 
 ---
 
-## 9. Phase 2 Extension Hook: Merkle-Amortized Signing (`v0.2`)
+## 9. Merkle-Amortized Batch Signing (`mode: "merkle-inclusion"`, `v0.2`)
 
-To support high-volume software/firmware/container signing without paying `SLH-DSA` latency (~600ms) and size (7.8KB–49KB) per file, `cp.sig.v1` reserves `mode: "merkle-inclusion"`:
-* A batch of $N$ artifacts is hashed into a domain-separated SHA-256 Merkle tree (RFC 6962 style leaf `0x00 || digest` and internal node `0x01 || left || right`).
-* A single `cp.sig.v1` multi-family root signature (`ML-DSA-87 + SLH-DSA`) signs the 32-byte Merkle root.
-* Each individual artifact ships only a compact inclusion proof (`~32 * ceil(log2(N))` bytes, ~320 B for 1,000 files) referencing the root signature.
-* Policy evaluation remains 100% identical—only step 3 of verification replaces direct digest matching with Merkle inclusion verification.
+To support high-volume software, firmware, and container signing without paying `SLH-DSA` latency (~590 ms) and wire size (17–49 KB) per file, `cp.sig.v1` defines `mode: "merkle-inclusion"` paired with compact `cp.proof.v1` inclusion proofs.
+
+### 9.1 RFC 6962 Binary-Split `SHA3-256` Merkle Tree
+
+Given a non-empty set of items with unique `itemId` strings and 32-byte `SHA3-256` payload digests:
+
+1. **Canonical ordering:** Sort items lexicographically by `itemId` (strict UTF-16 code-unit order). Duplicate `itemId`s MUST be rejected.
+2. **Domain-separated leaf hash (prevents second-preimage and file-swap attacks):**
+   ```text
+   H_leaf(itemId, payloadDigest) =
+       SHA3-256(0x00 || ASCII("counterpoise.merkle.leaf.v1") || 0x00 || LP_STR(itemId) || LP(payloadDigest))
+   ```
+3. **Domain-separated internal node hash:**
+   ```text
+   H_node(left, right) = SHA3-256(0x01 || left || right)   // left and right strictly 32 bytes
+   ```
+4. **Binary split (no node duplication, prevents CVE-2012-2459):**
+   * For $n = 1$: `MTH([d_0]) = H_leaf(d_0)`.
+   * For $n \ge 2$: let $k$ be the largest power of two strictly less than $n$. Then `MTH(D[0..n]) = H_node(MTH(D[0..k]), MTH(D[k..n]))`.
+
+### 9.2 `MerkleRootBundle` (`cp.sig.v1`, `mode: "merkle-inclusion"`)
+
+```json
+{
+  "v": "cp.sig.v1",
+  "mode": "merkle-inclusion",
+  "context": "release.v2",
+  "policyId": "multi-family-hedged@2026-12",
+  "createdAt": "2026-12-03T15:00:00.000Z",
+  "payloadHashAlg": "sha3-256",
+  "payloadDigest": "<base64url 32-byte Merkle root>",
+  "treeSize": 100,
+  "signatures": [
+    { "keyId": "sig-lattice-2026", "alg": "ml-dsa-87", "sig": "<base64url>" },
+    { "keyId": "sig-hash-2026", "alg": "slh-dsa-sha2-128s", "sig": "<base64url>" }
+  ]
+}
+```
+
+* **Transcript extension:** When `mode === "merkle-inclusion"`, `U32BE(treeSize)` is appended immediately after `LP(payloadDigest)` in `T_sig(i)` (Section 5.2). For `mode === "direct"`, `T_sig(i)` is unchanged.
+
+### 9.3 `MerkleInclusionProof` (`cp.proof.v1`)
+
+```json
+{
+  "v": "cp.proof.v1",
+  "itemId": "dist/app-linux-arm64.tar.gz",
+  "leafIndex": 14,
+  "treeSize": 100,
+  "payloadHashAlg": "sha3-256",
+  "payloadDigest": "<base64url 32-byte SHA3-256(file)>",
+  "rootDigest": "<base64url 32-byte Merkle root>",
+  "auditPath": ["<base64url 32-byte sibling>", "..."]
+}
+```
+
+* **Deterministic path directions:** Bottom-up left/right sibling positions and the exact expected `auditPath.length` are derived deterministically from `(leafIndex, treeSize)` per RFC 6962 §2.1.3; proofs carry no untrusted direction bits.
+* **Zero-proof-churn policy upgrades (`resignRoot`):** Because `cp.proof.v1` depends solely on `SHA3-256` hashes and `(leafIndex, treeSize, rootDigest)`, re-signing a `MerkleRootBundle` under a stricter or emergency policy upgrades all $N$ artifacts in one signing operation without modifying any inclusion proof.
+
+### 9.4 Additional Merkle Threat Mitigations
+
+| Threat | Mitigation |
+| :--- | :--- |
+| **Second-preimage internal-node-as-leaf** | Leaf hashes start with `0x00 \|\| "counterpoise.merkle.leaf.v1" \|\| 0x00`; internal nodes start with `0x01`. |
+| **Item swap within a release batch** | `itemId` is hashed into `H_leaf`; verifiers enforce `expectedItemId`. |
+| **Duplicate-leaf / subtree truncation** | RFC 6962 binary split never duplicates leaves, and `treeSize` is bound inside `T_sig`. |
+| **Mode confusion (`direct` vs `merkle-inclusion`)** | `mode` is bound into `T_sig`; `verify()` rejects `merkle-inclusion` bundles and `verifyRoot()` rejects `direct` bundles. |
+

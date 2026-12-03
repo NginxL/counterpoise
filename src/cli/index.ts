@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, posix, relative, resolve, sep } from "node:path";
 import {
   ALGORITHM_REGISTRY,
   Keyring,
@@ -7,16 +8,26 @@ import {
   evaluateArtifact,
   inspect,
   isKnownAlgorithm,
+  isSigAlgorithm,
   needsUpgrade,
   open,
   seal,
   sign,
+  signBatch,
   verify,
+  verifyInclusionWithVerifiedRoot,
+  verifyRoot,
+  type BatchItem,
   type BuiltinPolicyPresetName,
   type CounterpoiseArtifact,
   type CryptoPolicy,
   type EncryptedEnvelope,
+  type MerkleInclusionProof,
+  type MerkleRootBundle,
+  type PrivateKeyRecord,
+  type SerializedPrivateKeyRecord,
   type SerializedPublicKeyRecord,
+  type SigAlgorithmId,
   type SignatureBundle,
 } from "../index.js";
 
@@ -30,6 +41,8 @@ Usage:
   counterpoise inspect <artifact.json>
   counterpoise policy-check <artifact.json> --policy <preset>
   counterpoise verify <payload-file> <bundle.json> --keys <public-keys.json> --policy <preset> [--context <ctx>]
+  counterpoise sign-batch <file-or-dir...> --keys <private-keys.json> --policy <preset> --out-dir <dir> [--context <ctx>] [--split-proofs]
+  counterpoise verify-batch <dir-or-file> --root <root.cp.sig.json> --proofs <proofs.cp.json> --keys <public-keys.json> --policy <preset> [--item <itemId>] [--context <ctx>]
   counterpoise bench
 
 Presets: ${Object.keys(POLICY_PRESETS).join(", ")}
@@ -73,6 +86,51 @@ function resolvePreset(name: string | undefined): CryptoPolicy {
   return POLICY_PRESETS[name as BuiltinPolicyPresetName];
 }
 
+function toPosixPath(p: string): string {
+  return p.split(sep).join(posix.sep);
+}
+
+function collectBatchFiles(targets: readonly string[], excludeDir?: string): BatchItem[] {
+  const excludedAbs = excludeDir ? resolve(excludeDir) : undefined;
+  const items: BatchItem[] = [];
+
+  function walk(absPath: string, baseDir: string): void {
+    if (excludedAbs && (absPath === excludedAbs || absPath.startsWith(excludedAbs + sep))) {
+      return;
+    }
+    const st = statSync(absPath);
+    if (st.isDirectory()) {
+      for (const entry of readdirSync(absPath, { withFileTypes: true })) {
+        if (entry.name === ".git") continue;
+        walk(resolve(absPath, entry.name), baseDir);
+      }
+      return;
+    }
+    if (st.isFile()) {
+      const rel = toPosixPath(relative(baseDir, absPath));
+      items.push({
+        itemId: rel,
+        payload: readFileSync(absPath),
+      });
+    }
+  }
+
+  for (const target of targets) {
+    const abs = resolve(target);
+    const st = statSync(abs);
+    if (st.isDirectory()) {
+      walk(abs, abs);
+    } else if (st.isFile()) {
+      items.push({
+        itemId: toPosixPath(relative(process.cwd(), abs)),
+        payload: readFileSync(abs),
+      });
+    }
+  }
+
+  return items;
+}
+
 function runBench(): void {
   const payload = Buffer.alloc(1024, 0x42);
   const ring = new Keyring();
@@ -113,6 +171,26 @@ function runBench(): void {
     console.log(`  ${c.name.padEnd(42)} | ${ms.toFixed(2).padStart(7)} ms/sign | ${String(bytes).padStart(6)} B`);
   }
 
+  const batchItems: BatchItem[] = Array.from({ length: 100 }, (_, i) => ({
+    itemId: `artifact-${String(i).padStart(3, "0")}.bin`,
+    payload: Buffer.from(`release-artifact-${i}`),
+  }));
+  const tb0 = performance.now();
+  const batch = signBatch(batchItems, {
+    signers: [mldsa87.privateKey, slh128s.privateKey],
+    policy: POLICY_PRESETS["multi-family-hedged"],
+    context: "bench.batch",
+  });
+  const batchMs = performance.now() - tb0;
+  const rootBytes = Buffer.byteLength(JSON.stringify(batch.rootBundle), "utf8");
+  const sampleProofBytes = Buffer.byteLength(
+    JSON.stringify(batch.proofs["artifact-000.bin"]),
+    "utf8",
+  );
+  console.log(
+    `  ${"Merkle batch x100 (ML-DSA-87+SLH-128s)".padEnd(42)} | ${batchMs.toFixed(2).padStart(7)} ms total | ${rootBytes} B root + ~${sampleProofBytes} B/proof`,
+  );
+
   const envCases = [
     { name: "X25519 (legacy ecc-256)", recipients: [x25519.publicKey], iters: 50 },
     { name: "ECDH P-384 (stopgap)", recipients: [p384Kem.publicKey], iters: 50 },
@@ -133,7 +211,6 @@ function runBench(): void {
     console.log(`  ${c.name.padEnd(42)} | ${ms.toFixed(2).padStart(7)} ms/seal | ${String(bytes).padStart(6)} B`);
   }
 
-  // Silence unused import warning for open() by verifying one roundtrip
   void open;
 }
 
@@ -243,6 +320,173 @@ async function main(): Promise<void> {
       if (!result.ok) {
         process.exitCode = 1;
       }
+      return;
+    }
+
+    case "sign-batch": {
+      const keysFile = flags.get("keys");
+      const outDir = flags.get("out-dir");
+      if (positional.length === 0 || !keysFile || !outDir) {
+        throw new Error(
+          "Usage: counterpoise sign-batch <file-or-dir...> --keys <private-keys.json> --policy <preset> --out-dir <dir> [--context <ctx>] [--split-proofs]",
+        );
+      }
+      const policy = resolvePreset(flags.get("policy"));
+      const rawKeys = JSON.parse(readFileSync(keysFile, "utf8")) as
+        | SerializedPrivateKeyRecord[]
+        | { privateKeys: SerializedPrivateKeyRecord[] };
+      const privList = Array.isArray(rawKeys) ? rawKeys : rawKeys.privateKeys;
+      const ring = Keyring.fromSerializedPrivateKeys(privList);
+      const signers = ring
+        .listPrivateKeys()
+        .filter((k): k is PrivateKeyRecord<SigAlgorithmId> => isSigAlgorithm(k.alg));
+      if (signers.length === 0) {
+        throw new Error(`No signing private keys found in ${keysFile}`);
+      }
+
+      const items = collectBatchFiles(positional, outDir);
+      if (items.length === 0) {
+        throw new Error("No files found to sign");
+      }
+
+      const context = flags.get("context");
+      const result = signBatch(items, {
+        signers,
+        policy,
+        ...(context !== undefined ? { context } : {}),
+      });
+
+      mkdirSync(outDir, { recursive: true });
+      const rootPath = resolve(outDir, "root.cp.sig.json");
+      writeFileSync(rootPath, JSON.stringify(result.rootBundle, null, 2) + "\n", "utf8");
+
+      const proofsPath = resolve(outDir, "proofs.cp.json");
+      writeFileSync(proofsPath, JSON.stringify(result.proofs, null, 2) + "\n", "utf8");
+
+      if (flags.get("split-proofs") === "true") {
+        for (const [itemId, proof] of Object.entries(result.proofs)) {
+          const sidecar = resolve(outDir, "proofs", `${itemId}.cp.proof.json`);
+          mkdirSync(dirname(sidecar), { recursive: true });
+          writeFileSync(sidecar, JSON.stringify(proof, null, 2) + "\n", "utf8");
+        }
+      }
+
+      console.log(
+        JSON.stringify(
+          {
+            treeSize: result.treeSize,
+            rootDigest: result.rootBundle.payloadDigest,
+            rootFile: rootPath,
+            proofsFile: proofsPath,
+            algorithms: result.rootBundle.signatures.map((s) => s.alg),
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+
+    case "verify-batch": {
+      const target = positional[0];
+      const rootFile = flags.get("root");
+      const proofsFile = flags.get("proofs");
+      const keysFile = flags.get("keys");
+      if (!target || !rootFile || !proofsFile || !keysFile) {
+        throw new Error(
+          "Usage: counterpoise verify-batch <dir-or-file> --root <root.cp.sig.json> --proofs <proofs.cp.json> --keys <public-keys.json> --policy <preset> [--item <itemId>] [--context <ctx>]",
+        );
+      }
+      const policy = resolvePreset(flags.get("policy"));
+      const rootBundle = JSON.parse(readFileSync(rootFile, "utf8")) as MerkleRootBundle;
+      const rawKeys = JSON.parse(readFileSync(keysFile, "utf8")) as
+        | SerializedPublicKeyRecord[]
+        | { publicKeys: SerializedPublicKeyRecord[] };
+      const pubList = Array.isArray(rawKeys) ? rawKeys : rawKeys.publicKeys;
+      const ring = Keyring.fromSerializedPublicKeys(pubList);
+      const expectedContext = flags.get("context");
+
+      const verifiedRoot = await verifyRoot(rootBundle, {
+        resolveKey: ring,
+        policy,
+        ...(expectedContext !== undefined ? { expectedContext } : {}),
+      });
+      if (!verifiedRoot.ok) {
+        console.log(JSON.stringify({ ok: false, root: verifiedRoot }, null, 2));
+        process.exitCode = 1;
+        return;
+      }
+
+      const rawProofs = JSON.parse(readFileSync(proofsFile, "utf8")) as
+        | MerkleInclusionProof
+        | Record<string, MerkleInclusionProof>;
+
+      const singleItemId = flags.get("item");
+      if (singleItemId !== undefined) {
+        const proof =
+          "v" in rawProofs && rawProofs.v === "cp.proof.v1"
+            ? (rawProofs as MerkleInclusionProof)
+            : (rawProofs as Record<string, MerkleInclusionProof>)[singleItemId];
+        if (!proof) {
+          throw new Error(`No inclusion proof found for item "${singleItemId}"`);
+        }
+        const payload = readFileSync(target);
+        const res = verifyInclusionWithVerifiedRoot(payload, proof, verifiedRoot, {
+          expectedItemId: singleItemId,
+        });
+        console.log(JSON.stringify(res, null, 2));
+        if (!res.ok) process.exitCode = 1;
+        return;
+      }
+
+      const baseDir = resolve(target);
+      const proofMap = rawProofs as Record<string, MerkleInclusionProof>;
+      const entries = Object.entries(proofMap);
+      const failures: Array<{ itemId: string; reason: string }> = [];
+
+      for (const [itemId, proof] of entries) {
+        const candidatePath = resolve(baseDir, itemId);
+        if (candidatePath !== baseDir && !candidatePath.startsWith(baseDir + sep)) {
+          failures.push({ itemId, reason: "Item path escapes target directory" });
+          continue;
+        }
+        try {
+          const payload = readFileSync(candidatePath);
+          const res = verifyInclusionWithVerifiedRoot(payload, proof, verifiedRoot, {
+            expectedItemId: itemId,
+          });
+          if (!res.ok) {
+            failures.push({ itemId, reason: res.reason ?? "Inclusion verification failed" });
+          }
+        } catch (err) {
+          failures.push({
+            itemId,
+            reason: err instanceof Error ? err.message : "Failed to read item file",
+          });
+        }
+      }
+
+      const ok = failures.length === 0 && entries.length === verifiedRoot.treeSize;
+      if (entries.length !== verifiedRoot.treeSize) {
+        failures.push({
+          itemId: "*",
+          reason: `Proof manifest contains ${entries.length} entries, but signed root commits to ${verifiedRoot.treeSize}`,
+        });
+      }
+      console.log(
+        JSON.stringify(
+          {
+            ok,
+            treeSize: verifiedRoot.treeSize,
+            verifiedCount: entries.length - failures.filter((f) => f.itemId !== "*").length,
+            policy: verifiedRoot.policy,
+            failures,
+          },
+          null,
+          2,
+        ),
+      );
+      if (!ok) process.exitCode = 1;
       return;
     }
 

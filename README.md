@@ -4,7 +4,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Decouples application-layer signing and encryption from hardcoded cryptographic algorithms,
-enforcing assumption diversity and advisory transitions through declarative local policies.**
+enforcing assumption diversity, Merkle-amortized batch signing, and live advisory transitions
+through declarative local policies.**
 
 Instead of scattering `"Ed25519"` or `"ML-DSA-87"` across a codebase, applications sign and seal
 against a policy that names *what mathematical properties must hold*—such as requiring two
@@ -44,32 +45,53 @@ independent mathematical foundations.
 
 ## What it looks like
 
-Sign with two independent post-quantum assumption classes (`ML-DSA-87` + `SLH-DSA`), verified
-against the verifier's own local policy:
+### Dual-family signing & Merkle-amortized release batches
+
+Sign a single manifest—or amortize one `ML-DSA-87 + SLH-DSA` root signature across hundreds of
+release artifacts with compact ~560–700 B inclusion proofs (`mode: "merkle-inclusion"`):
 
 ```ts
-import { Keyring, POLICY_PRESETS, sign, verify } from 'counterpoise';
+import { Keyring, POLICY_PRESETS, resignRoot, signBatch, verifyInclusion } from 'counterpoise';
 
 const ring = new Keyring();
 const latticeKey = ring.generate('ml-dsa-87', 'sig-lattice-2026');
 const hashKey = ring.generate('slh-dsa-sha2-128s', 'sig-hash-2026');
-
 const policy = POLICY_PRESETS['multi-family-hedged'];
 
-const bundle = sign('release-manifest-v1.4.2', {
-  signers: [latticeKey.privateKey, hashKey.privateKey],
-  policy,
-  context: 'release.v1',
-});
+// Pay ML-DSA-87 + SLH-DSA signing cost ONCE for the entire batch:
+const batch = signBatch(
+  [
+    { itemId: 'dist/app-linux-arm64.tar.gz', payload: linuxTarball },
+    { itemId: 'dist/app-darwin-arm64.tar.gz', payload: macTarball },
+  ],
+  { signers: [latticeKey.privateKey, hashKey.privateKey], policy, context: 'release.v2' },
+);
 
-const result = await verify('release-manifest-v1.4.2', bundle, {
+// Verify any single artifact with its ~400–700 B cp.proof.v1 inclusion proof:
+const res = await verifyInclusion(
+  linuxTarball,
+  batch.proofs['dist/app-linux-arm64.tar.gz']!,
+  batch.rootBundle,
+  {
+    resolveKey: ring,
+    policy,
+    expectedContext: 'release.v2',
+    expectedItemId: 'dist/app-linux-arm64.tar.gz',
+  },
+);
+// res.ok === true, res.inclusionValid === true
+
+// Need an emergency policy failover later? Re-sign ONE root — all existing proofs stay valid:
+const emergencyRoot = await resignRoot(batch.rootBundle, {
   resolveKey: ring,
-  policy,
-  expectedContext: 'release.v1',
+  readPolicy: policy,
+  targetPolicy: POLICY_PRESETS['hash-only-emergency'],
+  newSigners: [hashKey.privateKey],
+  expectedContext: 'release.v2',
 });
-// result.ok === true
-// result.policy.observedAssumptionClasses === ['module-lattice', 'hash-function']
 ```
+
+### Live advisory transition & lazy on-read `reseal`
 
 When an advisory deprecates `ecc-256`, flip the policy configuration without rewriting application
 code. Existing records still open during transition, emit deprecation telemetry, and trigger lazy
@@ -103,17 +125,17 @@ if (opened.policy.needsUpgrade && opened.policy.recommendedAction === 'reseal') 
 }
 ```
 
-[`examples/tuesday-advisory-drill.ts`](examples/tuesday-advisory-drill.ts) runs the full four-phase
-lifecycle (`legacy-2025` -> `nsa-dec2026-transition` -> `multi-family-hedged` ->
-`hash-only-emergency`) in one command via `npm run demo`.
+Two runnable walkthroughs ship in [`examples/`](examples/): `npm run demo` runs the four-phase
+advisory drill (`legacy-2025` -> `nsa-dec2026-transition` -> `multi-family-hedged` ->
+`hash-only-emergency`), and `npm run demo:batch` signs and fails over a 100-artifact release batch.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  A[Application payload<br/>+ context] --> B[Canonical binary<br/>transcript / AAD]
+  A[Application payload<br/>or N-item batch] --> B[Canonical LP bytes<br/>or RFC 6962 Merkle root]
   B --> C[Node native OpenSSL 3.5+<br/>ML-KEM, ML-DSA, SLH-DSA, P-384]
-  C --> D[Self-describing wire artifact<br/>cp.sig.v1 / cp.env.v1]
+  C --> D[Wire artifacts<br/>cp.sig.v1 / cp.proof.v1 / cp.env.v1]
   D --> E[Local Policy Engine<br/>family + assumptionClass rules]
   E -->|enforce / audit| F[Verified data +<br/>needsUpgrade / telemetry]
 ```
@@ -127,14 +149,17 @@ flowchart LR
 3. **Anti-stripping multi-signatures (`cp.sig.v1`).** Every signer signs the same canonical
    transcript committing to the **entire sorted signer set** plus per-signer `(keyId, alg)` and
    application `context`. Stripping one signature invalidates every remaining signature.
-4. **Ciphertext-bound KEM combiner (`cp.env.v1`).** Payload encryption uses `AES-256-GCM` with a
+4. **RFC 6962 Merkle batching (`mode: "merkle-inclusion"`).** Batch items are sorted by `itemId`,
+   hashed with domain-separated `SHA3-256` leaf (`0x00`) and node (`0x01`) prefixes (binding
+   `itemId` and `treeSize` into the signed root), and verified with compact `cp.proof.v1` proofs.
+5. **Ciphertext-bound KEM combiner (`cp.env.v1`).** Payload encryption uses `AES-256-GCM` with a
    random 256-bit `DEK`. Each grant derives its `KEK` via `HKDF-SHA-384` over concatenated shared
    secrets with `Salt = SHA3-256(context || grantId || all (alg, keyId, pk, enc))`, and passes
    `Salt` as the wrap AEAD's `AAD`.
-5. **Local policy & lazy lifecycle.** Verifiers and openers ignore the untrusted `policyId` in the
-   header and evaluate the verified algorithms against the caller's local `CryptoPolicy`, returning
+6. **Local policy & lazy lifecycle.** Verifiers and openers ignore the untrusted `policyId` in the
+   header and evaluate verified algorithms against the caller's local `CryptoPolicy`, returning
    structured violations, deprecation warnings, size-budget alerts, and `needsUpgrade` guidance
-   (`resign`, `rewrap`, or `reseal`).
+   (`resign`, `resignRoot`, `rewrap`, or `reseal`).
 
 ## What it guarantees, and how that is checked
 
@@ -146,58 +171,69 @@ flowchart LR
 | I-4 KEM component binding | Stripping a KEM component, flipping 1 bit in ML-KEM ciphertext, or swapping `context` fails wrap/payload authentication |
 | I-5 No plaintext leak on rejection | `open()` enforces policy before returning plaintext; rejected grants throw `CounterpoisePolicyError` |
 | I-6 Explicit HNDL migration boundary | `rewrap()` preserves `DEK` and payload ciphertext for fast rotation; `reseal()` generates a fresh `DEK` and nonce and is recommended whenever retiring classical-only KEMs |
+| I-7 Merkle second-preimage resistance | `0x00` domain-separated leaf hashes and `0x01` internal node hashes prevent internal-node-as-leaf confusion |
+| I-8 No item swapping in batches | `itemId` is hashed directly into each leaf; presenting file A's bytes + proof under file B's `expectedItemId` fails |
+| I-9 No unbalanced-tree forgery | RFC 6962 binary splitting never duplicates odd leaves (CVE-2012-2459) and binds `treeSize` into `T_sig` |
+| I-10 Zero-proof-churn policy upgrade | `resignRoot()` upgrades an entire batch's signing policy with one signature while every original `cp.proof.v1` remains valid |
 
-Every invariant has unit and adversarial regression tests in [`test/`](test/), plus
+Every invariant has unit and adversarial tests in [`test/`](test/) (36 tests across 8 suites), plus
 language-agnostic conformance fixtures in
-[`vectors/cp-v1-conformance.json`](vectors/cp-v1-conformance.json) checking exact canonical
-transcript bytes, KEM combiner inputs, and dual-family artifacts end to end (including CLI smoke
-tests).
+[`vectors/cp-v1-conformance.json`](vectors/cp-v1-conformance.json) and
+[`vectors/cp-v1-merkle-conformance.json`](vectors/cp-v1-merkle-conformance.json).
 
 These checks show the properties held on the inputs and attacks tested. They are evidence, not a
 formal security proof, and underlying primitive security is delegated to OpenSSL 3.5+.
-[`SPEC.md`](SPEC.md) documents the complete wire format, combiner equations, and threat model.
+[`SPEC.md`](SPEC.md) documents the complete wire format, combiner equations, Merkle construction,
+and threat model.
 
 ## Performance
 
 From [`bench/index.ts`](bench/index.ts) (Node.js `v26.13.1`, OpenSSL `3.5.9`, `win32/arm64`, 4 KiB
 payload). They show the shape of each trade-off, not a capacity figure:
 
-- **`ML-KEM-1024` is faster than `X25519` and `P-384`:** `0.13 ms` seal / `0.17 ms` open. Hedging
-  `ECDH P-384 + ML-KEM-1024` costs `1.63 ms` seal, `1.01 ms` open, and `+2.7 KB` of wire overhead.
-- **`ML-DSA-87` matches `ECDSA P-384` in latency:** `0.66 ms` sign / `0.22 ms` verify (`6.4 KB` on
-  the wire).
-- **`SLH-DSA` verifies fast, signs slow:** hedging `ML-DSA-87 + SLH-DSA-128f` verifies in `2.47 ms`
-  and signs in `30 ms` (`29.3 KB`); `SLH-DSA-128s` cuts wire size to `17.0 KB` (`1.48 ms` verify)
-  at `674 ms` sign. That latency and size curve is the direct motivation for `v0.2` Merkle-batched
-  signing.
+- **`ML-KEM-1024` is faster than `X25519` and `P-384`:** `0.12 ms` seal / `0.16 ms` open. Hedging
+  `ECDH P-384 + ML-KEM-1024` costs `1.23 ms` seal, `0.72 ms` open, and `+2.7 KB` of wire overhead.
+- **`ML-DSA-87` matches `ECDSA P-384` in latency:** `0.64 ms` sign / `0.21 ms` verify (`6.4 KB`).
+- **Merkle batching amortizes `SLH-DSA` by ~1,000×:** Signing 1,000 release artifacts with
+  `ML-DSA-87 + SLH-DSA-128s` drops from an estimated **~593 s / 17.0 MB** (direct) to **612 ms /
+  742 KB total** (`702 B` per proof), and verifying all 1,000 files takes **53.7 ms** total.
 
 <details>
 <summary>Full measured benchmark tables (4 KiB payload)</summary>
 
-#### Signing (`cp.sig.v1`)
+#### Merkle batch amortization (`ML-DSA-87 + SLH-DSA-128s`, 4 KiB per artifact)
+
+| Batch Size | Merkle Sign (total) | Direct Est. Sign | Merkle Verify All | Total Merkle Size | Direct Size | Sample Proof |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 588.8 ms | 593 ms | 1.13 ms | 17,275 B | 16,979 B | 240 B |
+| 10 | 585.7 ms | 5,931 ms | 1.67 ms | 21,290 B | 169,790 B | 424 B |
+| 100 | 585.6 ms | 59,306 ms | 6.84 ms | 75,053 B | 1,697,900 B | 563 B |
+| 1,000 | 611.7 ms | 593,061 ms | 53.74 ms | 742,170 B | 16,979,000 B | 702 B |
+
+#### Direct signing (`cp.sig.v1`, 4 KiB payload)
 
 | Profile | Assumption Classes | Sign (median) | Verify (median) | Wire Size |
 | :--- | :--- | ---: | ---: | ---: |
-| `Ed25519` (`ecc-256`) | 1 (`elliptic-curve-dlog`) | 0.08 ms | 0.09 ms | 363 B |
-| `ECDSA P-256` (`ecc-256`) | 1 (`elliptic-curve-dlog`) | 0.32 ms | 0.25 ms | 373 B |
-| `ECDSA P-384` (CNSA 1.0) | 1 (`elliptic-curve-dlog`) | 0.64 ms | 0.48 ms | 413 B |
-| `ML-DSA-65` (FIPS 204 L3) | 1 (`module-lattice`) | 0.59 ms | 0.15 ms | 4,691 B |
-| `ML-DSA-87` (CNSA 2.0 L5) | 1 (`module-lattice`) | 0.66 ms | 0.22 ms | 6,449 B |
-| `P-384 + ML-DSA-87` | 2 (`ECDLP + Lattice`) | 1.31 ms | 0.71 ms | 6,630 B |
-| `ML-DSA-87 + SLH-DSA-128f` (hedged fast) | 2 (`Lattice + Hash`) | 29.99 ms | 2.47 ms | 29,288 B |
-| `ML-DSA-87 + SLH-DSA-128s` (hedged small) | 2 (`Lattice + Hash`) | 673.91 ms | 1.48 ms | 16,979 B |
-| `ML-DSA-87 + SLH-DSA-256s` (L5 hedged) | 2 (`Lattice + Hash`) | 1,125.95 ms | 1.90 ms | 46,227 B |
+| `Ed25519` (`ecc-256`) | 1 (`elliptic-curve-dlog`) | 0.09 ms | 0.09 ms | 363 B |
+| `ECDSA P-256` (`ecc-256`) | 1 (`elliptic-curve-dlog`) | 0.31 ms | 0.25 ms | 372 B |
+| `ECDSA P-384` (CNSA 1.0) | 1 (`elliptic-curve-dlog`) | 0.63 ms | 0.47 ms | 415 B |
+| `ML-DSA-65` (FIPS 204 L3) | 1 (`module-lattice`) | 0.61 ms | 0.15 ms | 4,691 B |
+| `ML-DSA-87` (CNSA 2.0 L5) | 1 (`module-lattice`) | 0.64 ms | 0.21 ms | 6,449 B |
+| `P-384 + ML-DSA-87` | 2 (`ECDLP + Lattice`) | 1.33 ms | 0.70 ms | 6,632 B |
+| `ML-DSA-87 + SLH-DSA-128f` (hedged fast) | 2 (`Lattice + Hash`) | 28.98 ms | 1.93 ms | 29,288 B |
+| `ML-DSA-87 + SLH-DSA-128s` (hedged small) | 2 (`Lattice + Hash`) | 593.06 ms | 1.10 ms | 16,979 B |
+| `ML-DSA-87 + SLH-DSA-256s` (L5 hedged) | 2 (`Lattice + Hash`) | 898.51 ms | 1.88 ms | 46,227 B |
 
 #### Envelope encryption (`cp.env.v1`, 4 KiB plaintext)
 
 | Profile | Assumption Classes | Seal (median) | Open (median) | Wire Overhead |
 | :--- | :--- | ---: | ---: | ---: |
-| `X25519` (`ecc-256`) | 1 (`elliptic-curve-dlog`) | 0.20 ms | 0.18 ms | +501 B |
-| `ECDH P-384` (CNSA 1.0) | 1 (`elliptic-curve-dlog`) | 1.52 ms | 0.79 ms | +603 B |
-| `ML-KEM-768` (FIPS 203 L3) | 1 (`module-lattice`) | 0.11 ms | 0.14 ms | +1,899 B |
-| `ML-KEM-1024` (CNSA 2.0 L5) | 1 (`module-lattice`) | 0.13 ms | 0.17 ms | +2,541 B |
-| `X25519 + ML-KEM-768` (hybrid L3) | 2 (`ECDLP + Lattice`) | 0.20 ms | 0.21 ms | +2,001 B |
-| `ECDH P-384 + ML-KEM-1024` (hedged L5) | 2 (`ECDLP + Lattice`) | 1.63 ms | 1.01 ms | +2,745 B |
+| `X25519` (`ecc-256`) | 1 (`elliptic-curve-dlog`) | 0.17 ms | 0.15 ms | +501 B |
+| `ECDH P-384` (CNSA 1.0) | 1 (`elliptic-curve-dlog`) | 1.20 ms | 0.67 ms | +603 B |
+| `ML-KEM-768` (FIPS 203 L3) | 1 (`module-lattice`) | 0.11 ms | 0.13 ms | +1,899 B |
+| `ML-KEM-1024` (CNSA 2.0 L5) | 1 (`module-lattice`) | 0.12 ms | 0.16 ms | +2,541 B |
+| `X25519 + ML-KEM-768` (hybrid L3) | 2 (`ECDLP + Lattice`) | 0.19 ms | 0.20 ms | +2,001 B |
+| `ECDH P-384 + ML-KEM-1024` (hedged L5) | 2 (`ECDLP + Lattice`) | 1.23 ms | 0.72 ms | +2,745 B |
 
 </details>
 
@@ -213,8 +249,7 @@ Five versioned presets ship out of the box and can be extended via `createPolicy
 | `multi-family-hedged` | Requires `>= 2` distinct `AssumptionClass`es + quantum resistance; disallows `ecc-256` |
 | `hash-only-emergency` | Emergency signing preset requiring `SLH-DSA` and disallowing both ECDLP and lattices |
 
-The companion CLI inspects artifacts and acts as a CI policy gate (non-zero exit when an enforced
-policy rejects an artifact):
+The companion CLI inspects artifacts, batch-signs release directories, and acts as a CI policy gate:
 
 ```bash
 counterpoise algorithms
@@ -223,37 +258,40 @@ counterpoise keygen --alg ml-dsa-87 --id release-2026 --out keys.json
 counterpoise inspect artifact.json
 counterpoise policy-check artifact.json --policy multi-family-hedged
 counterpoise verify payload.txt bundle.json --keys keys.json --policy multi-family-hedged --context release.v1
+counterpoise sign-batch ./dist --keys keys.json --policy multi-family-hedged --out-dir ./signed --context release.v2 --split-proofs
+counterpoise verify-batch ./dist --root ./signed/root.cp.sig.json --proofs ./signed/proofs.cp.json --keys keys.json --policy multi-family-hedged --context release.v2
 counterpoise bench
 ```
 
 ## Status
 
-`0.1.0` is the initial release. The package is ESM-only with zero runtime dependencies.
+`0.2.0` is the current release. The package is ESM-only with zero runtime dependencies.
 
 Known costs:
 
 - **Requires Node.js 26+ by default.** Native `ML-KEM`, `ML-DSA`, and `SLH-DSA` in `node:crypto`
   depend on Node's bundled OpenSSL 3.5+. Older runtimes or browsers require supplying a custom
   `CryptoProvider`.
-- **Per-artifact `SLH-DSA` cost.** Dual-signing every file with `ML-DSA-87 + SLH-DSA` adds 17–29 KB
-  per signature and 30–674 ms to sign. `cp.sig.v1` reserves `mode: "merkle-inclusion"` so `v0.2`
-  can amortize a single root signature across a batch of files with ~320 B inclusion proofs.
+- **Single-artifact `SLH-DSA` cost.** When you cannot batch (e.g., an individual HTTP request or
+  cookie), `ML-DSA-87 + SLH-DSA` still adds 17–29 KB per signature; use `signBatch` whenever
+  signing releases, container layers, or manifests of multiple files.
 - **Application-layer scope.** Counterpoise secures envelopes, tokens, webhooks, and artifacts, not
   TLS or SSH transport handshakes, and does not ship KMS/HSM provider adapters yet.
 - **No non-lattice post-quantum KEM yet.** Until NIST finalizes HQC and OpenSSL ships native
   support, two-class encryption hedging pairs `ECDH P-384` with `ML-KEM-1024`.
 
-Next: `v0.2` Merkle-batched `SLH-DSA + ML-DSA` signing (`mode: "merkle-inclusion"`), and adding
-code-based `HQC` as a second post-quantum KEM class once standardized in OpenSSL.
+Next: code-based `HQC` as a second post-quantum KEM class once standardized in OpenSSL, and
+optional Cloud KMS / WebCrypto `CryptoProvider` reference adapters.
 
 ## Documentation
 
 - **Specification & threat model:** [`SPEC.md`](SPEC.md) (wire formats, canonical `LP` encoding,
-  KEM combiner equations, `rewrap` vs. `reseal`, and threat model).
-- **Conformance vectors:** [`vectors/cp-v1-conformance.json`](vectors/cp-v1-conformance.json)
-  (language-agnostic binary transcripts and verifiable/decryptable `cp.v1` fixtures).
-- **End-to-end walkthrough:** [`examples/tuesday-advisory-drill.ts`](examples/tuesday-advisory-drill.ts).
-- **Security:** [`SECURITY.md`](SECURITY.md).
+  KEM combiner equations, RFC 6962 Merkle batching, `rewrap` vs. `reseal`, and threat model).
+- **Conformance vectors:** [`vectors/cp-v1-conformance.json`](vectors/cp-v1-conformance.json) and
+  [`vectors/cp-v1-merkle-conformance.json`](vectors/cp-v1-merkle-conformance.json).
+- **Walkthroughs:** [`examples/tuesday-advisory-drill.ts`](examples/tuesday-advisory-drill.ts) and
+  [`examples/release-batch-signing.ts`](examples/release-batch-signing.ts).
+- **Changelog & Security:** [`CHANGELOG.md`](CHANGELOG.md) and [`SECURITY.md`](SECURITY.md).
 
 ## Development
 
@@ -261,9 +299,10 @@ code-based `HQC` as a second post-quantum KEM class once standardized in OpenSSL
 npm install
 npm run build
 npm run typecheck
-npm test            # 25 unit, adversarial, conformance-vector, and CLI tests
+npm test            # 36 unit, adversarial, conformance-vector, and CLI tests
 npm run demo        # 4-phase Tuesday Advisory Drill
-npm run bench       # reproduces the latency and wire-overhead tables above
+npm run demo:batch  # 100-artifact Merkle batch signing + resignRoot failover
+npm run bench       # reproduces the latency, batch amortization, and wire-overhead tables above
 ```
 
 Requires Node.js 26+.

@@ -1,3 +1,4 @@
+import { decodeBase64Url } from "../encoding.js";
 import { CounterpoiseCryptoError } from "../errors.js";
 import {
   open,
@@ -8,6 +9,7 @@ import {
   type EnvelopeGrant,
   type GrantSpec,
 } from "../envelope/index.js";
+import { verifyRoot } from "../merkle/index.js";
 import {
   evaluatePolicy,
   type CryptoPolicy,
@@ -33,13 +35,23 @@ import {
   type KemAlgorithmId,
   type SigAlgorithmId,
 } from "../registry/index.js";
-import { sign, verify, type SignatureBundle } from "../signing/index.js";
+import {
+  sign,
+  signDigestBundle,
+  verify,
+  type DirectSignatureBundle,
+  type MerkleRootBundle,
+  type SignatureBundle,
+  type SignatureMode,
+} from "../signing/index.js";
 
 export type CounterpoiseArtifact = SignatureBundle | EncryptedEnvelope;
 
 export interface ArtifactInspection {
   readonly version: "cp.sig.v1" | "cp.env.v1";
   readonly kind: "sig" | "kem";
+  readonly mode?: SignatureMode;
+  readonly treeSize?: number;
   readonly context: string;
   readonly declaredPolicyId: string;
   readonly createdAt: string;
@@ -58,13 +70,17 @@ export function isSignatureBundle(artifact: CounterpoiseArtifact): artifact is S
   return artifact.v === "cp.sig.v1";
 }
 
+export function isMerkleRootBundle(artifact: CounterpoiseArtifact): artifact is MerkleRootBundle {
+  return artifact.v === "cp.sig.v1" && artifact.mode === "merkle-inclusion";
+}
+
 export function isEncryptedEnvelope(artifact: CounterpoiseArtifact): artifact is EncryptedEnvelope {
   return artifact.v === "cp.env.v1";
 }
 
 /**
- * Inspect a cp.sig.v1 or cp.env.v1 artifact's cryptographic posture without
- * needing private or public keys. Ideal for inventories, logging, and CI gates.
+ * Inspect a cp.sig.v1 (direct or merkle-inclusion) or cp.env.v1 artifact's
+ * cryptographic posture without needing private or public keys.
  */
 export function inspect(artifact: CounterpoiseArtifact): ArtifactInspection {
   const serializedBytes = Buffer.byteLength(JSON.stringify(artifact), "utf8");
@@ -75,6 +91,8 @@ export function inspect(artifact: CounterpoiseArtifact): ArtifactInspection {
     return {
       version: artifact.v,
       kind: "sig",
+      mode: artifact.mode,
+      ...(artifact.mode === "merkle-inclusion" ? { treeSize: artifact.treeSize } : {}),
       context: artifact.context,
       declaredPolicyId: artifact.policyId,
       createdAt: artifact.createdAt,
@@ -129,7 +147,6 @@ export function evaluateArtifact(
     });
   }
 
-  // Evaluate each grant independently and pick the best-compliant grant
   const { onAuditEvent: _ignored, ...silentPolicy } = policy;
   const scored = artifact.grants.map((grant) => {
     const preview = evaluatePolicy({
@@ -180,14 +197,11 @@ export function needsUpgrade(
 
 export interface RewrapOptions {
   readonly resolveKey: PrivateKeyResolver | Keyring;
-  /** Policy used to authorize reading the existing DEK (e.g. a transition or audit policy). */
   readonly readPolicy: CryptoPolicy;
-  /** Policy enforced on the newly created grant(s). */
   readonly targetPolicy: CryptoPolicy;
   readonly newRecipients?: readonly PublicKeyRecord<KemAlgorithmId>[];
   readonly newGrants?: readonly GrantSpec[];
   readonly newGrantId?: string;
-  /** If true, keeps existing grants alongside new grants; defaults to false (replaces grants). */
   readonly preserveExistingGrants?: boolean;
   readonly expectedContext?: string;
   readonly provider?: CryptoProvider;
@@ -242,9 +256,7 @@ export async function rewrap(
 
 export interface ResealOptions {
   readonly resolveKey: PrivateKeyResolver | Keyring;
-  /** Policy used to authorize decrypting the existing envelope (e.g. transition/audit policy). */
   readonly readPolicy: CryptoPolicy;
-  /** Policy enforced on the freshly sealed envelope. */
   readonly targetPolicy: CryptoPolicy;
   readonly newRecipients?: readonly PublicKeyRecord<KemAlgorithmId>[];
   readonly newGrants?: readonly GrantSpec[];
@@ -293,14 +305,14 @@ export interface ResignOptions {
 }
 
 /**
- * Verify an existing cp.sig.v1 bundle under readPolicy and issue a fresh
- * signature bundle under targetPolicy preserving the original context.
+ * Verify an existing direct cp.sig.v1 bundle under readPolicy and issue a fresh
+ * DirectSignatureBundle under targetPolicy preserving the original context.
  */
 export async function resign(
   payload: Uint8Array | string,
-  bundle: SignatureBundle,
+  bundle: DirectSignatureBundle,
   options: ResignOptions,
-): Promise<SignatureBundle> {
+): Promise<DirectSignatureBundle> {
   const provider = options.provider ?? defaultCryptoProvider();
 
   const verified = await verify(payload, bundle, {
@@ -324,4 +336,43 @@ export async function resign(
     context: bundle.context,
     provider,
   });
+}
+
+/**
+ * Verify an existing MerkleRootBundle under readPolicy and re-sign its Merkle root
+ * and treeSize under targetPolicy. All existing per-artifact cp.proof.v1 inclusion
+ * proofs remain valid with zero regeneration and zero file re-hashing.
+ */
+export async function resignRoot(
+  rootBundle: MerkleRootBundle,
+  options: ResignOptions,
+): Promise<MerkleRootBundle> {
+  const provider = options.provider ?? defaultCryptoProvider();
+
+  const verified = await verifyRoot(rootBundle, {
+    resolveKey: options.resolveKey,
+    policy: options.readPolicy,
+    ...(options.expectedContext !== undefined
+      ? { expectedContext: options.expectedContext }
+      : {}),
+    provider,
+  });
+
+  if (!verified.ok) {
+    throw new CounterpoiseCryptoError(
+      `Cannot resign invalid or unauthorized Merkle root: ${verified.reason ?? "verification failed"}`,
+    );
+  }
+
+  const rootDigest = decodeBase64Url(rootBundle.payloadDigest, "rootBundle.payloadDigest");
+  return signDigestBundle(
+    rootDigest,
+    {
+      signers: options.newSigners,
+      policy: options.targetPolicy,
+      context: rootBundle.context,
+      provider,
+    },
+    { mode: "merkle-inclusion", treeSize: rootBundle.treeSize },
+  ) as MerkleRootBundle;
 }

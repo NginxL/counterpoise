@@ -1,6 +1,6 @@
 {
   "name": "counterpoise",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-dependency, policy-driven, assumption-diverse cryptographic agility for Node.js and TypeScript (ML-KEM, ML-DSA, SLH-DSA, and classical hybrids).",
   "type": "module",
   "sideEffects": false,
@@ -26,6 +26,7 @@
       "import": "./dist/index.js"
     },
     "./vectors/cp-v1-conformance.json": "./vectors/cp-v1-conformance.json",
+    "./vectors/cp-v1-merkle-conformance.json": "./vectors/cp-v1-merkle-conformance.json",
     "./package.json": "./package.json"
   },
   "main": "./dist/index.js",
@@ -38,6 +39,7 @@
     "vectors",
     "SPEC.md",
     "README.md",
+    "CHANGELOG.md",
     "SECURITY.md",
     "LICENSE"
   ],
@@ -49,6 +51,7 @@
     "ml-kem",
     "ml-dsa",
     "slh-dsa",
+    "merkle-tree",
     "cnsa-2.0",
     "hybrid-encryption",
     "policy"
@@ -59,7 +62,8 @@
     "typecheck": "tsc -p tsconfig.dev.json",
     "test": "npm run build && node --test test/*.test.ts",
     "bench": "npm run build && node bench/index.ts",
-    "demo": "npm run build && node examples/tuesday-advisory-drill.ts"
+    "demo": "npm run build && node examples/tuesday-advisory-drill.ts",
+    "demo:batch": "npm run build && node examples/release-batch-signing.ts"
   },
   "dependencies": {},
   "devDependencies": {
