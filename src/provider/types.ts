@@ -1,16 +1,26 @@
 import type { AlgorithmId, KemAlgorithmId, SigAlgorithmId } from "../registry/index.js";
 
-export interface PublicKeyRecord<TAlg extends AlgorithmId = AlgorithmId> {
+export interface KeyValidityWindow {
+  /** Optional ISO-8601 UTC timestamp before which this key must not be used. */
+  readonly notBefore?: string;
+  /** Optional ISO-8601 UTC timestamp after which this key is considered expired. */
+  readonly notAfter?: string;
+}
+
+export interface PublicKeyRecord<TAlg extends AlgorithmId = AlgorithmId> extends KeyValidityWindow {
   readonly keyId: string;
   readonly alg: TAlg;
   /** SubjectPublicKeyInfo (SPKI) DER-encoded public key bytes. */
   readonly publicKeyDer: Uint8Array;
 }
 
-export interface PrivateKeyRecord<TAlg extends AlgorithmId = AlgorithmId> {
+export interface PrivateKeyRecord<TAlg extends AlgorithmId = AlgorithmId> extends KeyValidityWindow {
   readonly keyId: string;
   readonly alg: TAlg;
-  /** PKCS#8 DER-encoded private key bytes. */
+  /**
+   * PKCS#8 DER-encoded private key bytes for local providers, OR an opaque handle
+   * (e.g. empty Uint8Array) when private operations are delegated to a KMS/HSM CryptoProvider by keyId.
+   */
   readonly privateKeyDer: Uint8Array;
   /** Corresponding SPKI DER-encoded public key bytes. */
   readonly publicKeyDer: Uint8Array;
@@ -23,13 +33,13 @@ export interface KeyPair<TAlg extends AlgorithmId = AlgorithmId> {
   readonly privateKey: PrivateKeyRecord<TAlg>;
 }
 
-export interface SerializedPublicKeyRecord {
+export interface SerializedPublicKeyRecord extends KeyValidityWindow {
   readonly keyId: string;
   readonly alg: AlgorithmId;
   readonly publicKeySpkiB64u: string;
 }
 
-export interface SerializedPrivateKeyRecord {
+export interface SerializedPrivateKeyRecord extends KeyValidityWindow {
   readonly keyId: string;
   readonly alg: AlgorithmId;
   readonly privateKeyPkcs8B64u: string;
@@ -59,13 +69,21 @@ export type PrivateKeyResolver = (
  * Pluggable cryptographic backend interface.
  * Counterpoise ships with NodeCryptoProvider (zero-dependency Node.js >= 26 OpenSSL 3.5+);
  * custom providers can wrap HSMs, Cloud KMS, WebCrypto, or alternative PQC backends.
+ *
+ * `keyId` is passed alongside `privateKeyDer` on private-key operations so KMS/HSM
+ * providers can sign or decapsulate without ever exporting raw private key material.
  */
 export interface CryptoProvider {
   readonly name: string;
 
   generateKeyPair<TAlg extends AlgorithmId>(alg: TAlg, keyId?: string): KeyPair<TAlg>;
 
-  sign(alg: SigAlgorithmId, transcript: Uint8Array, privateKeyDer: Uint8Array): Uint8Array;
+  sign(
+    alg: SigAlgorithmId,
+    transcript: Uint8Array,
+    privateKeyDer: Uint8Array,
+    keyId?: string,
+  ): Uint8Array;
 
   verify(
     alg: SigAlgorithmId,
@@ -80,6 +98,7 @@ export interface CryptoProvider {
     alg: KemAlgorithmId,
     recipientPrivateKeyDer: Uint8Array,
     enc: Uint8Array,
+    keyId?: string,
   ): Uint8Array;
 
   sha3_256(data: Uint8Array): Uint8Array;

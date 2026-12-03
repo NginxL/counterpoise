@@ -4,6 +4,7 @@ import { defaultCryptoProvider } from "./node.js";
 import type {
   CryptoProvider,
   KeyPair,
+  KeyValidityWindow,
   PrivateKeyRecord,
   PrivateKeyResolver,
   PublicKeyRecord,
@@ -12,9 +13,13 @@ import type {
   SerializedPublicKeyRecord,
 } from "./types.js";
 
+export interface GenerateKeyOptions extends KeyValidityWindow {
+  readonly keyId?: string;
+}
+
 /**
  * In-memory Keyring helper managing public and private keys across multiple
- * cryptographic families, with clean JSON serialization for demos, CLIs, and tests.
+ * cryptographic families, with optional validity windows and JSON serialization.
  */
 export class Keyring {
   private readonly publicKeys = new Map<string, PublicKeyRecord>();
@@ -25,8 +30,23 @@ export class Keyring {
     this.provider = provider;
   }
 
-  generate<TAlg extends AlgorithmId>(alg: TAlg, keyId?: string): KeyPair<TAlg> {
-    const pair = this.provider.generateKeyPair(alg, keyId);
+  generate<TAlg extends AlgorithmId>(
+    alg: TAlg,
+    keyIdOrOptions?: string | GenerateKeyOptions,
+  ): KeyPair<TAlg> {
+    const opts: GenerateKeyOptions =
+      typeof keyIdOrOptions === "string" ? { keyId: keyIdOrOptions } : (keyIdOrOptions ?? {});
+    const raw = this.provider.generateKeyPair(alg, opts.keyId);
+    const validity: KeyValidityWindow = {
+      ...(opts.notBefore !== undefined ? { notBefore: opts.notBefore } : {}),
+      ...(opts.notAfter !== undefined ? { notAfter: opts.notAfter } : {}),
+    };
+    const pair: KeyPair<TAlg> = {
+      keyId: raw.keyId,
+      alg: raw.alg,
+      publicKey: { ...raw.publicKey, ...validity },
+      privateKey: { ...raw.privateKey, ...validity },
+    };
     this.addKeyPair(pair);
     return pair;
   }
@@ -48,6 +68,8 @@ export class Keyring {
       keyId: record.keyId,
       alg: record.alg,
       publicKeyDer: record.publicKeyDer,
+      ...(record.notBefore !== undefined ? { notBefore: record.notBefore } : {}),
+      ...(record.notAfter !== undefined ? { notAfter: record.notAfter } : {}),
     });
     return this;
   }
@@ -79,6 +101,8 @@ export class Keyring {
       keyId: k.keyId,
       alg: k.alg,
       publicKeySpkiB64u: encodeBase64Url(k.publicKeyDer),
+      ...(k.notBefore !== undefined ? { notBefore: k.notBefore } : {}),
+      ...(k.notAfter !== undefined ? { notAfter: k.notAfter } : {}),
     }));
   }
 
@@ -88,6 +112,8 @@ export class Keyring {
       alg: k.alg,
       privateKeyPkcs8B64u: encodeBase64Url(k.privateKeyDer),
       publicKeySpkiB64u: encodeBase64Url(k.publicKeyDer),
+      ...(k.notBefore !== undefined ? { notBefore: k.notBefore } : {}),
+      ...(k.notAfter !== undefined ? { notAfter: k.notAfter } : {}),
     }));
   }
 
@@ -104,6 +130,8 @@ export class Keyring {
         keyId: rec.keyId,
         alg: rec.alg,
         publicKeyDer: decodeBase64Url(rec.publicKeySpkiB64u, `publicKey(${rec.keyId})`),
+        ...(rec.notBefore !== undefined ? { notBefore: rec.notBefore } : {}),
+        ...(rec.notAfter !== undefined ? { notAfter: rec.notAfter } : {}),
       });
     }
     return ring;
@@ -123,6 +151,8 @@ export class Keyring {
         alg: rec.alg,
         privateKeyDer: decodeBase64Url(rec.privateKeyPkcs8B64u, `privateKey(${rec.keyId})`),
         publicKeyDer: decodeBase64Url(rec.publicKeySpkiB64u, `publicKey(${rec.keyId})`),
+        ...(rec.notBefore !== undefined ? { notBefore: rec.notBefore } : {}),
+        ...(rec.notAfter !== undefined ? { notAfter: rec.notAfter } : {}),
       });
     }
     return ring;

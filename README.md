@@ -175,8 +175,9 @@ flowchart LR
 | I-8 No item swapping in batches | `itemId` is hashed directly into each leaf; presenting file A's bytes + proof under file B's `expectedItemId` fails |
 | I-9 No unbalanced-tree forgery | RFC 6962 binary splitting never duplicates odd leaves (CVE-2012-2459) and binds `treeSize` into `T_sig` |
 | I-10 Zero-proof-churn policy upgrade | `resignRoot()` upgrades an entire batch's signing policy with one signature while every original `cp.proof.v1` remains valid |
+| I-11 Key revocation & validity windows | `revokedKeyIds` hard-blocks all operations; expired keys are rejected on `sign`/`verify`/`seal`, while `open()` warns and flags `needsUpgrade` so archives can still be `reseal()`ed |
 
-Every invariant has unit and adversarial tests in [`test/`](test/) (36 tests across 8 suites), plus
+Every invariant has unit and adversarial tests in [`test/`](test/) (39 tests across 9 suites), plus
 language-agnostic conformance fixtures in
 [`vectors/cp-v1-conformance.json`](vectors/cp-v1-conformance.json) and
 [`vectors/cp-v1-merkle-conformance.json`](vectors/cp-v1-merkle-conformance.json).
@@ -185,6 +186,26 @@ These checks show the properties held on the inputs and attacks tested. They are
 formal security proof, and underlying primitive security is delegated to OpenSSL 3.5+.
 [`SPEC.md`](SPEC.md) documents the complete wire format, combiner equations, Merkle construction,
 and threat model.
+
+## Prior art and when to use something else
+
+Counterpoise explores a specific layer—policy-driven assumption diversity and lifecycle agility in
+application code—and is **not** a drop-in replacement for audited, standardized protocols:
+
+- **Need an audited multi-language encryption SDK today?** Use **Google Tink** (mature KMS/HSM
+  integrations and keyset rotation). Counterpoise adds two-axis `family` vs. `assumptionClass`
+  policies, `rewrap` vs. `reseal` HNDL recommendations, and Merkle batching on top of Node 26's
+  native FIPS primitives.
+- **Need interoperable OIDC / JWT / JWS tokens across browsers and gateways?** Use **JOSE/COSE
+  (`RFC 9964`, `panva/jose`)**. Counterpoise's `cp.sig.v1` targets multi-assumption anti-stripping
+  bundles rather than single-algorithm JWTs.
+- **Need standardized X.509/CMS hybrids or a formally analyzed fixed pair?** Use **IETF LAMPS
+  Composite (`RFC 10082`)**, **X-Wing**, or **HPKE (`draft-ietf-hpke-pq`)**. Counterpoise uses an
+  N-ary HKDF-SHA-384 combiner inspired by SP 800-56C / X-Wing / Chempat so policies can compose
+  arbitrary KEM pairs (such as `P-384 + ML-KEM-1024`) without hardcoding `X25519`.
+- **Need simple CLI file encryption or full transparency-log PKI?** Use **age** for files, or
+  **Sigstore / Cloudflare MTCs** for hosted transparency infrastructure. Counterpoise brings the
+  MTC Merkle-amortization pattern down to a standalone, zero-infrastructure library and CLI.
 
 ## Performance
 
@@ -265,32 +286,45 @@ counterpoise bench
 
 ## Status
 
-`0.2.0` is the current release. The package is ESM-only with zero runtime dependencies.
+`0.2.1` is an **unaudited reference implementation** (ESM-only, zero runtime dependencies). It is
+built for evaluation, prototyping, CI policy checks, and architectural reference; seek independent
+cryptographic review before relying on a new wire format (`cp.sig.v1` / `cp.env.v1`) for high-value
+production secrets.
 
-Known costs:
+Known costs and boundaries:
 
 - **Requires Node.js 26+ by default.** Native `ML-KEM`, `ML-DSA`, and `SLH-DSA` in `node:crypto`
-  depend on Node's bundled OpenSSL 3.5+. Older runtimes or browsers require supplying a custom
+  depend on Node 26's bundled OpenSSL 3.5+. Older runtimes or browsers require supplying a custom
   `CryptoProvider`.
-- **Single-artifact `SLH-DSA` cost.** When you cannot batch (e.g., an individual HTTP request or
-  cookie), `ML-DSA-87 + SLH-DSA` still adds 17–29 KB per signature; use `signBatch` whenever
-  signing releases, container layers, or manifests of multiple files.
+- **Key custody belongs in a KMS/HSM.** `Keyring` is a convenience helper for tests, demos, and
+  CLIs. Production keys should stay inside AWS KMS, GCP Cloud KMS, Vault, or an HSM via a custom
+  `CryptoProvider` (see [`examples/custom-kms-provider.ts`](examples/custom-kms-provider.ts) —
+  `sign()` and `decapsulate()` pass `keyId` so raw private keys never need to be exported).
+- **Single-artifact `SLH-DSA` cost.** When payloads cannot be batched (e.g., an individual HTTP
+  request or cookie), `ML-DSA-87 + SLH-DSA` still adds 17–29 KB per signature; use `signBatch`
+  whenever signing releases, container layers, or manifests of multiple files.
+- **`resignRoot()` provenance boundary.** Upgrading a Merkle root under a stricter policy hardens
+  it against future attacks with zero proof churn, but cannot cure an already-compromised legacy
+  key unless source artifacts are independently verified or re-hashed.
+- **No non-lattice post-quantum KEM yet.** `hash-only-emergency` eliminates lattice assumptions for
+  *signing*, while encryption falls back to `ML-KEM-1024` until NIST finalizes code-based `HQC` and
+  OpenSSL ships it natively.
 - **Application-layer scope.** Counterpoise secures envelopes, tokens, webhooks, and artifacts, not
-  TLS or SSH transport handshakes, and does not ship KMS/HSM provider adapters yet.
-- **No non-lattice post-quantum KEM yet.** Until NIST finalizes HQC and OpenSSL ships native
-  support, two-class encryption hedging pairs `ECDH P-384` with `ML-KEM-1024`.
+  TLS or SSH transport handshakes.
 
 Next: code-based `HQC` as a second post-quantum KEM class once standardized in OpenSSL, and
-optional Cloud KMS / WebCrypto `CryptoProvider` reference adapters.
+ready-to-use Cloud KMS / WebCrypto `CryptoProvider` packages.
 
 ## Documentation
 
 - **Specification & threat model:** [`SPEC.md`](SPEC.md) (wire formats, canonical `LP` encoding,
-  KEM combiner equations, RFC 6962 Merkle batching, `rewrap` vs. `reseal`, and threat model).
+  KEM combiner equations, RFC 6962 Merkle batching, `rewrap` vs. `reseal`, prior art, and threat
+  model).
 - **Conformance vectors:** [`vectors/cp-v1-conformance.json`](vectors/cp-v1-conformance.json) and
   [`vectors/cp-v1-merkle-conformance.json`](vectors/cp-v1-merkle-conformance.json).
-- **Walkthroughs:** [`examples/tuesday-advisory-drill.ts`](examples/tuesday-advisory-drill.ts) and
-  [`examples/release-batch-signing.ts`](examples/release-batch-signing.ts).
+- **Walkthroughs:** [`examples/tuesday-advisory-drill.ts`](examples/tuesday-advisory-drill.ts),
+  [`examples/release-batch-signing.ts`](examples/release-batch-signing.ts), and
+  [`examples/custom-kms-provider.ts`](examples/custom-kms-provider.ts).
 - **Changelog & Security:** [`CHANGELOG.md`](CHANGELOG.md) and [`SECURITY.md`](SECURITY.md).
 
 ## Development
@@ -299,9 +333,10 @@ optional Cloud KMS / WebCrypto `CryptoProvider` reference adapters.
 npm install
 npm run build
 npm run typecheck
-npm test            # 36 unit, adversarial, conformance-vector, and CLI tests
+npm test            # 39 unit, adversarial, key-lifecycle, conformance-vector, and CLI tests
 npm run demo        # 4-phase Tuesday Advisory Drill
 npm run demo:batch  # 100-artifact Merkle batch signing + resignRoot failover
+npm run demo:kms    # non-exportable KMS/HSM CryptoProvider boundary demo
 npm run bench       # reproduces the latency, batch amortization, and wire-overhead tables above
 ```
 

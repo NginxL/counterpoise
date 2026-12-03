@@ -179,6 +179,13 @@ export function wrapDekForGrant(
     operation: "kem",
     algorithms: sorted.map((r) => r.alg),
     policy,
+    keys: sorted.map((r) => ({
+      keyId: r.keyId,
+      alg: r.alg,
+      ...(r.notBefore !== undefined ? { notBefore: r.notBefore } : {}),
+      ...(r.notAfter !== undefined ? { notAfter: r.notAfter } : {}),
+    })),
+    lifecycleStage: "seal",
   });
 
   if (!evalResult.allowed) {
@@ -405,6 +412,13 @@ export async function unwrapEnvelopeDek(
       algorithms: grant.components.map((c) => c.alg),
       policy: silentPolicy,
       artifactBytes,
+      keys: resolvedKeys.map((k) => ({
+        keyId: k.keyId,
+        alg: k.alg,
+        ...(k.notBefore !== undefined ? { notBefore: k.notBefore } : {}),
+        ...(k.notAfter !== undefined ? { notAfter: k.notAfter } : {}),
+      })),
+      lifecycleStage: "open",
     });
     const score =
       (preview.compliant ? 1000 : 0) -
@@ -434,7 +448,7 @@ export async function unwrapEnvelopeDek(
         const comp = grant.components[i]!;
         const priv = keys[i]!;
         const encBytes = decodeBase64Url(comp.enc, `enc(${comp.keyId})`);
-        const ss = provider.decapsulate(comp.alg, priv.privateKeyDer, encBytes);
+        const ss = provider.decapsulate(comp.alg, priv.privateKeyDer, encBytes, comp.keyId);
         sharedSecrets.push(ss);
         combinerInputs.push({
           keyId: comp.keyId,
@@ -459,6 +473,13 @@ export async function unwrapEnvelopeDek(
         algorithms: grant.components.map((c) => c.alg),
         policy: options.policy,
         artifactBytes,
+        keys: keys.map((k) => ({
+          keyId: k.keyId,
+          alg: k.alg,
+          ...(k.notBefore !== undefined ? { notBefore: k.notBefore } : {}),
+          ...(k.notAfter !== undefined ? { notAfter: k.notAfter } : {}),
+        })),
+        lifecycleStage: "open",
       });
 
       if (!policyResult.allowed) {

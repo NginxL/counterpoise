@@ -114,12 +114,15 @@ export interface CreatePolicyOptions {
   readonly extends?: BuiltinPolicyPresetName | CryptoPolicy;
   readonly signing?: PolicyRuleSet;
   readonly encryption?: PolicyRuleSet;
+  readonly revokedKeyIds?: readonly string[];
+  readonly now?: Date | string;
+  readonly allowExpiredKeysForHistoricalVerify?: boolean;
   readonly onAuditEvent?: PolicyObserver;
 }
 
 /**
  * Create a declarative CryptoPolicy, optionally extending a built-in preset
- * or existing policy with overrides and audit telemetry observers.
+ * or existing policy with overrides, revocation lists, and audit observers.
  */
 export function createPolicy(options: CreatePolicyOptions): CryptoPolicy {
   const base =
@@ -130,6 +133,11 @@ export function createPolicy(options: CreatePolicyOptions): CryptoPolicy {
   const signing = mergeRuleSets(base?.signing, options.signing);
   const encryption = mergeRuleSets(base?.encryption, options.encryption);
   const description = options.description ?? base?.description;
+  const revokedKeyIds =
+    options.revokedKeyIds ?? base?.revokedKeyIds;
+  const now = options.now ?? base?.now;
+  const allowExpired =
+    options.allowExpiredKeysForHistoricalVerify ?? base?.allowExpiredKeysForHistoricalVerify;
   const onAuditEvent = options.onAuditEvent ?? base?.onAuditEvent;
 
   return {
@@ -138,6 +146,9 @@ export function createPolicy(options: CreatePolicyOptions): CryptoPolicy {
     ...(description !== undefined ? { description } : {}),
     ...(signing !== undefined ? { signing } : {}),
     ...(encryption !== undefined ? { encryption } : {}),
+    ...(revokedKeyIds !== undefined ? { revokedKeyIds } : {}),
+    ...(now !== undefined ? { now } : {}),
+    ...(allowExpired !== undefined ? { allowExpiredKeysForHistoricalVerify: allowExpired } : {}),
     ...(onAuditEvent !== undefined ? { onAuditEvent } : {}),
   };
 }

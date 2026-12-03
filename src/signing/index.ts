@@ -201,6 +201,13 @@ export function signDigestBundle(
     operation: "sig",
     algorithms: algs,
     policy: options.policy,
+    keys: sortedSigners.map((s) => ({
+      keyId: s.keyId,
+      alg: s.alg,
+      ...(s.notBefore !== undefined ? { notBefore: s.notBefore } : {}),
+      ...(s.notAfter !== undefined ? { notAfter: s.notAfter } : {}),
+    })),
+    lifecycleStage: "sign",
   });
   if (!preEval.allowed) {
     const details = preEval.violations.map((v) => v.message).join("; ");
@@ -241,7 +248,7 @@ export function signDigestBundle(
             targetKeyId: signer.keyId,
             targetAlg: signer.alg,
           });
-    const rawSig = provider.sign(signer.alg, transcript, signer.privateKeyDer);
+    const rawSig = provider.sign(signer.alg, transcript, signer.privateKeyDer, signer.keyId);
     return {
       keyId: signer.keyId,
       alg: signer.alg,
@@ -467,6 +474,12 @@ export async function verifyBundleCore(
   }));
 
   const details: SignatureCheckDetail[] = [];
+  const verifiedKeyDescriptors: Array<{
+    readonly keyId: string;
+    readonly alg: SigAlgorithmId;
+    readonly notBefore?: string;
+    readonly notAfter?: string;
+  }> = [];
   let allValid = true;
   let firstError: string | undefined;
 
@@ -552,6 +565,12 @@ export async function verifyBundleCore(
           assumptionClass: spec.assumptionClass,
           cryptographicallyValid: true,
         });
+        verifiedKeyDescriptors.push({
+          keyId: pubKey.keyId,
+          alg: entry.alg,
+          ...(pubKey.notBefore !== undefined ? { notBefore: pubKey.notBefore } : {}),
+          ...(pubKey.notAfter !== undefined ? { notAfter: pubKey.notAfter } : {}),
+        });
       }
     } catch (err) {
       allValid = false;
@@ -585,6 +604,8 @@ export async function verifyBundleCore(
     algorithms: details.map((d) => d.alg),
     policy: options.policy,
     artifactBytes,
+    keys: verifiedKeyDescriptors,
+    lifecycleStage: "verify",
   });
 
   if (!policyResult.allowed) {

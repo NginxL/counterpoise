@@ -2,6 +2,18 @@
 
 All notable changes to `counterpoise` are documented in this file.
 
+## [0.2.1] - 2026-12-03
+
+### Added
+- **Key lifecycle enforcement (`I-11`):**
+  - Optional `notBefore` and `notAfter` ISO-8601 validity windows on `PublicKeyRecord`, `PrivateKeyRecord`, and `Keyring.generate()`.
+  - `revokedKeyIds`, injectable `now` clock, and `allowExpiredKeysForHistoricalVerify` on `CryptoPolicy`.
+  - Revoked keys are unconditionally blocked across `sign`, `verify`, `verifyRoot`, `seal`, and `open`. Expired keys are blocked on `sign`, `verify`, and `seal`, while `open` emits a `KEY_EXPIRED` warning and flags `needsUpgrade: true` so archived ciphertexts can still be decrypted and `reseal()`ed.
+- **KMS / HSM provider support:**
+  - `CryptoProvider.sign()` and `CryptoProvider.decapsulate()` now receive `keyId` alongside `privateKeyDer`, enabling non-exportable KMS/HSM handles (`privateKeyDer: new Uint8Array(0)`).
+  - Added `examples/custom-kms-provider.ts` (`npm run demo:kms`) and `test/lifecycle-keys.test.ts` (39 tests total).
+- **Documentation & positioning:** Added "Prior art and when to use something else" to `README.md` and `SPEC.md`, explicit unaudited reference-implementation notice, KEM combiner rationale (NIST SP 800-56C / X-Wing / Chempat), and `resignRoot()` provenance caveat.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

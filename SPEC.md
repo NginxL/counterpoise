@@ -1,6 +1,6 @@
 # Counterpoise Protocol & Policy Specification (`cp.v1`)
 
-**Status:** Active (`v0.2.0`)  
+**Status:** Active Reference Implementation (`v0.2.1` — **unaudited**; see Section 2)  
 **Target Runtime Reference:** Node.js ≥ 26.0.0 (OpenSSL ≥ 3.5 native `node:crypto`, zero runtime dependencies)  
 **Portability:** Wire formats, canonical transcripts, KEM combiners, Merkle trees, policy schemas, and conformance vectors are language-agnostic.
 
@@ -31,6 +31,7 @@ Counterpoise **does not**:
 * Implement custom cryptographic primitives, finite-field arithmetic, lattice math, or hash functions. All primitives are delegated to audited FIPS/IETF implementations (OpenSSL ≥ 3.5 via Node.js `node:crypto` in the reference package, or an external `CryptoProvider`).
 * Replace TLS, SSH, or WebPKI transport protocols. Counterpoise targets **application-layer signing and envelope encryption** (tokens, webhooks, secrets, database records, configuration bundles, and release artifacts).
 * Claim "AI-proof" or "unbreakable" cryptography. Its guarantee is strictly compositional: *if a policy requires $k$ independent assumption classes, an adversary must break all $k$ classes (or compromise all $k$ keys) to forge a signature or recover a combined key.*
+* Substitute for an independent cryptographic audit. **`v0.2.x` is an unaudited reference implementation** intended for evaluation, prototyping, CI policy gates, and architectural reference; teams should require independent review before protecting high-value production secrets in a new wire format.
 
 ---
 
@@ -231,6 +232,8 @@ Following NIST SP 800-56C and the ciphertext-binding principles of IETF LAMPS co
    ```
 5. Wrap the 32-byte `DEK` with `AES-256-GCM(key = KEK, nonce = wrapNonce, plaintext = DEK, aad = Salt)`.
 
+> **Combiner rationale & audit status:** This N-ary combiner generalizes the ciphertext- and public-key-binding structure of X-Wing (`draft-connolly-cfrg-xwing-kem`), Chempat, and IETF LAMPS Composite KEM (`draft-ietf-lamps-pq-composite-kem`) under NIST SP 800-56C HKDF extraction so a single policy engine can compose arbitrary sorted KEM pairs (for example `ecdh-p384 + ml-kem-1024` today and `ml-kem-1024 + hqc` in the future) rather than hardcoding `X25519 + ML-KEM-768`. It has **not** undergone an independent formal IND-CCA2 proof; if you only need a fixed `X25519 + ML-KEM-768` hybrid or standardized CMS/X.509 interoperability, prefer X-Wing, HPKE (`draft-ietf-hpke-pq`), or IETF LAMPS Composite directly.
+
 ### 6.3 Payload AEAD & Header Binding (`AAD_payload`)
 
 The payload is encrypted with `AES-256-GCM(key = DEK, nonce = nonce, plaintext = payload, aad = AAD_payload)` where:
@@ -378,6 +381,7 @@ Given a non-empty set of items with unique `itemId` strings and 32-byte `SHA3-25
 
 * **Deterministic path directions:** Bottom-up left/right sibling positions and the exact expected `auditPath.length` are derived deterministically from `(leafIndex, treeSize)` per RFC 6962 §2.1.3; proofs carry no untrusted direction bits.
 * **Zero-proof-churn policy upgrades (`resignRoot`):** Because `cp.proof.v1` depends solely on `SHA3-256` hashes and `(leafIndex, treeSize, rootDigest)`, re-signing a `MerkleRootBundle` under a stricter or emergency policy upgrades all $N$ artifacts in one signing operation without modifying any inclusion proof.
+  * **Provenance caveat:** `resignRoot()` strengthens *future* cryptographic resistance against post-quantum or later cryptanalytic breaks, but it trusts the `readPolicy` check on the incoming root. If a legacy signing key was *already* compromised before `resignRoot()` runs, re-signing the root does not cure forged roots—operators must re-hash or independently verify source artifacts whenever prior key compromise is suspected.
 
 ### 9.4 Additional Merkle Threat Mitigations
 
@@ -387,4 +391,20 @@ Given a non-empty set of items with unique `itemId` strings and 32-byte `SHA3-25
 | **Item swap within a release batch** | `itemId` is hashed into `H_leaf`; verifiers enforce `expectedItemId`. |
 | **Duplicate-leaf / subtree truncation** | RFC 6962 binary split never duplicates leaves, and `treeSize` is bound inside `T_sig`. |
 | **Mode confusion (`direct` vs `merkle-inclusion`)** | `mode` is bound into `T_sig`; `verify()` rejects `merkle-inclusion` bundles and `verifyRoot()` rejects `direct` bundles. |
+| **Key revocation & expiry (`I-11`)** | `revokedKeyIds` hard-blocks `sign`, `verify`, `verifyRoot`, `seal`, and `open`. `notBefore`/`notAfter` hard-blocks `sign`, `verify`, and `seal`, while `open` emits a `KEY_EXPIRED` warning + `needsUpgrade` so archived ciphertexts can still be decrypted and `reseal()`ed. |
+
+---
+
+## 10. Prior Art & When to Use Something Else
+
+Counterpoise is an exploration of **policy-driven assumption diversity** in application code, not a replacement for established internet standards. Use existing tools directly when they fit your constraints:
+
+| Existing Standard / Tool | What It Solves Better | Where Counterpoise Differs |
+| :--- | :--- | :--- |
+| **Google Tink** | Mature, audited multi-language keysets, KMS integrations, and key rotation. | Tink models algorithm-specific key templates rather than two-axis `family` vs. `assumptionClass` diversity, `rewrap` vs. `reseal` HNDL recommendations, or RFC 6962 Merkle batching. |
+| **JOSE / COSE (`RFC 9964`)** | Interoperable OIDC/JWT/JWS tokens across browsers, gateways, and existing libraries (`panva/jose`). | Standard JOSE signs with a single algorithm per JWS signature and has no native anti-stripping multi-assumption combiner or policy-driven assumption taxonomy. |
+| **IETF LAMPS Composite (`RFC 10082`) & X-Wing** | Standardized PKIX/CMS composite certificates and a formally analyzed fixed `X25519 + ML-KEM-768` hybrid. | Fixed composite OIDs/pairs cannot dynamically enforce "any two independent assumption classes, excluding `ecc-256`" or swap policies via config. |
+| **age** | Minimal, widely audited file encryption with a clean UX and emerging PQ plugins. | `age` targets file encryption rather than programmable policy evaluation, multi-family signing, or database/record `rewrap` vs. `reseal` lifecycles. |
+| **Sigstore / Cosign & Cloudflare MTCs** | Full transparency-log infrastructure and WebPKI Merkle Tree Certificates at internet scale. | Counterpoise brings the MTC Merkle-amortization pattern down to a standalone, zero-infrastructure library and CLI for offline release/firmware batches. |
+
 

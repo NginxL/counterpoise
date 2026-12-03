@@ -7,6 +7,8 @@ import {
 } from "../registry/index.js";
 import type {
   CryptoPolicy,
+  KeyLifecycleDescriptor,
+  LifecycleStage,
   PolicyEvaluationResult,
   PolicyFinding,
   PolicyRuleSet,
@@ -18,14 +20,25 @@ export interface EvaluatePolicyInput {
   readonly algorithms: readonly AlgorithmId[];
   readonly policy: CryptoPolicy;
   readonly artifactBytes?: number;
+  readonly keys?: readonly KeyLifecycleDescriptor[];
+  readonly lifecycleStage?: LifecycleStage;
+}
+
+function resolveNowMs(now: Date | string | undefined): number {
+  if (now === undefined) return Date.now();
+  const ms = now instanceof Date ? now.getTime() : Date.parse(now);
+  if (Number.isNaN(ms)) {
+    throw new Error(`Invalid policy.now timestamp: "${String(now)}"`);
+  }
+  return ms;
 }
 
 /**
- * Pure, deterministic evaluation of a set of observed cryptographic algorithms
- * against a local CryptoPolicy. Never trusts policy metadata embedded in untrusted headers.
+ * Pure, deterministic evaluation of observed cryptographic algorithms and optional
+ * key lifecycle metadata (revocation, validity windows) against a local CryptoPolicy.
  */
 export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResult {
-  const { operation, algorithms, policy, artifactBytes } = input;
+  const { operation, algorithms, policy, artifactBytes, keys, lifecycleStage } = input;
   const rules: PolicyRuleSet | undefined =
     operation === "sig" ? policy.signing : policy.encryption;
 
@@ -42,6 +55,82 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResu
       severity: "violation",
       message: `No ${operation === "sig" ? "signatures" : "KEM components"} present to satisfy policy "${policy.id}".`,
     });
+  }
+
+  // Evaluate key revocation and notBefore/notAfter validity windows
+  if (keys && keys.length > 0) {
+    const revokedSet = new Set(policy.revokedKeyIds ?? []);
+    const nowMs = resolveNowMs(policy.now);
+
+    for (const key of keys) {
+      const spec = getAlgorithm(key.alg);
+
+      if (revokedSet.has(key.keyId)) {
+        violations.push({
+          code: "KEY_REVOKED",
+          severity: "violation",
+          message: `Key "${key.keyId}" (${key.alg}) is revoked under policy "${policy.id}".`,
+          keyId: key.keyId,
+          algorithm: key.alg,
+          family: spec.family,
+          assumptionClass: spec.assumptionClass,
+        });
+      }
+
+      if (key.notBefore !== undefined) {
+        const nbMs = Date.parse(key.notBefore);
+        if (Number.isNaN(nbMs)) {
+          throw new Error(`Invalid notBefore timestamp on key "${key.keyId}": "${key.notBefore}"`);
+        }
+        if (nowMs < nbMs) {
+          violations.push({
+            code: "KEY_NOT_YET_VALID",
+            severity: "violation",
+            message: `Key "${key.keyId}" (${key.alg}) is not valid before ${key.notBefore}.`,
+            keyId: key.keyId,
+            algorithm: key.alg,
+            family: spec.family,
+            assumptionClass: spec.assumptionClass,
+          });
+        }
+      }
+
+      if (key.notAfter !== undefined) {
+        const naMs = Date.parse(key.notAfter);
+        if (Number.isNaN(naMs)) {
+          throw new Error(`Invalid notAfter timestamp on key "${key.keyId}": "${key.notAfter}"`);
+        }
+        if (nowMs > naMs) {
+          // On open() (decrypting historical archives) or explicitly opted-in historical verify(),
+          // an expired but unrevoked key warns + flags upgrade rather than locking out old data.
+          const treatAsWarning =
+            lifecycleStage === "open" ||
+            (lifecycleStage === "verify" && policy.allowExpiredKeysForHistoricalVerify === true);
+
+          if (treatAsWarning) {
+            warnings.push({
+              code: "KEY_EXPIRED",
+              severity: "warning",
+              message: `Key "${key.keyId}" (${key.alg}) expired at ${key.notAfter}; schedule upgrade.`,
+              keyId: key.keyId,
+              algorithm: key.alg,
+              family: spec.family,
+              assumptionClass: spec.assumptionClass,
+            });
+          } else {
+            violations.push({
+              code: "KEY_EXPIRED",
+              severity: "violation",
+              message: `Key "${key.keyId}" (${key.alg}) expired at ${key.notAfter}.`,
+              keyId: key.keyId,
+              algorithm: key.alg,
+              family: spec.family,
+              assumptionClass: spec.assumptionClass,
+            });
+          }
+        }
+      }
+    }
   }
 
   if (rules && specs.length > 0) {
@@ -192,7 +281,8 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResu
   const compliant = violations.length === 0;
   const allowed = compliant || policy.mode === "audit";
   const hasCryptoUpgradeSignal =
-    !compliant || warnings.some((w) => w.code === "DEPRECATED_FAMILY");
+    !compliant ||
+    warnings.some((w) => w.code === "DEPRECATED_FAMILY" || w.code === "KEY_EXPIRED");
 
   const recommendedAction = determineUpgradeAction(
     operation,
@@ -244,9 +334,6 @@ function determineUpgradeAction(
   if (!needsUpgrade) return "none";
   if (operation === "sig") return "resign";
 
-  // For encryption: if the grant lacks any quantum-resistant KEM (i.e. classical-only
-  // and potentially vulnerable to Harvest-Now-Decrypt-Later or classical cryptanalysis),
-  // recommend a full `reseal` (fresh DEK + re-encryption), not merely `rewrap`.
   const hasQuantumResistant = specs.some((s) => s.quantumResistant);
   return hasQuantumResistant ? "rewrap" : "reseal";
 }

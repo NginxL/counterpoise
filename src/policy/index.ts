@@ -9,6 +9,8 @@ export {
 export type {
   CounterpoiseAuditEvent,
   CryptoPolicy,
+  KeyLifecycleDescriptor,
+  LifecycleStage,
   PolicyEvaluationResult,
   PolicyFinding,
   PolicyFindingCode,

@@ -46,6 +46,8 @@ export {
   type CreatePolicyOptions,
   type CryptoPolicy,
   type EvaluatePolicyInput,
+  type KeyLifecycleDescriptor,
+  type LifecycleStage,
   type PolicyEvaluationResult,
   type PolicyFinding,
   type PolicyFindingCode,
@@ -55,13 +57,14 @@ export {
   type UpgradeAction,
 } from "./policy/index.js";
 
-export { Keyring } from "./provider/keyring.js";
+export { Keyring, type GenerateKeyOptions } from "./provider/keyring.js";
 export { NodeCryptoProvider, defaultCryptoProvider } from "./provider/node.js";
 export type {
   AeadSealResult,
   CryptoProvider,
   EncapsulateResult,
   KeyPair,
+  KeyValidityWindow,
   PrivateKeyRecord,
   PrivateKeyResolver,
   PublicKeyRecord,

@@ -7,6 +7,7 @@ import type {
 } from "../registry/index.js";
 
 export type PolicyMode = "enforce" | "audit";
+export type LifecycleStage = "sign" | "verify" | "seal" | "open";
 
 export type PolicyFindingCode =
   | "EMPTY_ALGORITHM_SET"
@@ -20,15 +21,26 @@ export type PolicyFindingCode =
   | "DEPRECATED_FAMILY"
   | "MISSING_REQUIRED_ASSUMPTION_CLASS"
   | "DISALLOWED_ASSUMPTION_CLASS"
-  | "ARTIFACT_EXCEEDS_SIZE_BUDGET";
+  | "ARTIFACT_EXCEEDS_SIZE_BUDGET"
+  | "KEY_REVOKED"
+  | "KEY_EXPIRED"
+  | "KEY_NOT_YET_VALID";
 
 export interface PolicyFinding {
   readonly code: PolicyFindingCode;
   readonly severity: "violation" | "warning";
   readonly message: string;
+  readonly keyId?: string;
   readonly algorithm?: AlgorithmId;
   readonly family?: AlgorithmFamily;
   readonly assumptionClass?: AssumptionClass;
+}
+
+export interface KeyLifecycleDescriptor {
+  readonly keyId: string;
+  readonly alg: AlgorithmId;
+  readonly notBefore?: string;
+  readonly notAfter?: string;
 }
 
 export interface PolicyRuleSet {
@@ -84,6 +96,19 @@ export interface CryptoPolicy {
   readonly mode: PolicyMode;
   readonly signing?: PolicyRuleSet;
   readonly encryption?: PolicyRuleSet;
+  /** Key IDs that are unconditionally rejected across sign, verify, seal, and open. */
+  readonly revokedKeyIds?: readonly string[];
+  /**
+   * Optional reference clock for evaluating key notBefore/notAfter validity windows.
+   * Defaults to the current wall clock when omitted.
+   */
+  readonly now?: Date | string;
+  /**
+   * When true, expired (but unrevoked) signing keys emit a KEY_EXPIRED warning
+   * rather than a hard violation during verify() / verifyRoot(), allowing historical
+   * audit verification. sign() and seal() always reject expired keys.
+   */
+  readonly allowExpiredKeysForHistoricalVerify?: boolean;
   readonly onAuditEvent?: PolicyObserver;
 }
 
@@ -95,7 +120,7 @@ export interface PolicyEvaluationResult {
   readonly compliant: boolean;
   /** True iff compliant OR policy.mode === "audit". */
   readonly allowed: boolean;
-  /** True iff the artifact violates the policy OR uses any deprecated family / exceeds size budget. */
+  /** True iff the artifact violates the policy OR uses any deprecated family or expired key. */
   readonly needsUpgrade: boolean;
   readonly recommendedAction: UpgradeAction;
   readonly violations: readonly PolicyFinding[];

@@ -53,3 +53,6 @@ jobs:
 
       - name: Release batch signing smoke test
         run: npm run demo:batch
+
+      - name: Custom KMS provider smoke test
+        run: npm run demo:kms
