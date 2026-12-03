@@ -14,7 +14,9 @@ export {
 export { CounterpoiseCryptoError, CounterpoisePolicyError } from "./errors.js";
 
 export {
+  ALGORITHM_FAMILIES,
   ALGORITHM_REGISTRY,
+  ASSUMPTION_CLASSES,
   QUANTUM_BROKEN_ASSUMPTION_CLASSES,
   getAlgorithm,
   getDistinctAssumptionClasses,
@@ -39,8 +41,14 @@ export {
 } from "./registry/index.js";
 
 export {
+  CounterpoisePolicyDocumentError,
+  POLICY_DOCUMENT_VERSION,
+  POLICY_RULE_KEYS,
   POLICY_PRESETS,
   createPolicy,
+  parsePolicyDocument,
+  policyToDocument,
+  type PolicyDocument,
   evaluatePolicy,
   getPolicyPreset,
   type BuiltinPolicyPresetName,
@@ -133,6 +141,18 @@ export {
   type OpenResult,
   type SealOptions,
 } from "./envelope/index.js";
+
+export {
+  buildAuthenticatedEnvelopeTranscript,
+  openAuthenticated,
+  sealAuthenticated,
+  type AuthenticatedPayloadHeader,
+  type OpenAuthenticatedOptions,
+  type OpenAuthenticatedResult,
+  type RecipientBindingComponent,
+  type RecipientBindingGrant,
+  type SealAuthenticatedOptions,
+} from "./envelope/authenticated.js";
 
 export {
   evaluateArtifact,

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, posix, relative, resolve, sep } from "node:path";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, posix, relative, resolve, sep } from "node:path";
 import {
   ALGORITHM_REGISTRY,
   Keyring,
@@ -10,6 +10,8 @@ import {
   isKnownAlgorithm,
   isSigAlgorithm,
   needsUpgrade,
+  parsePolicyDocument,
+  policyToDocument,
   open,
   seal,
   sign,
@@ -37,13 +39,20 @@ function usage(): string {
 Usage:
   counterpoise algorithms
   counterpoise policies
-  counterpoise keygen --alg <algorithm> [--id <keyId>] [--out <file.json>]
+  counterpoise policy-export <preset> [--out <policy.json>]
+  counterpoise keygen --alg <algorithm> --out <private-keys.json> [--id <keyId>] [--public-out <public-keys.json>] [--force]
   counterpoise inspect <artifact.json>
-  counterpoise policy-check <artifact.json> --policy <preset>
-  counterpoise verify <payload-file> <bundle.json> --keys <public-keys.json> --policy <preset> [--context <ctx>]
-  counterpoise sign-batch <file-or-dir...> --keys <private-keys.json> --policy <preset> --out-dir <dir> [--context <ctx>] [--split-proofs]
-  counterpoise verify-batch <dir-or-file> --root <root.cp.sig.json> --proofs <proofs.cp.json> --keys <public-keys.json> --policy <preset> [--item <itemId>] [--context <ctx>]
+  counterpoise policy-check <artifact.json> <policy>
+  counterpoise verify <payload-file> <bundle.json> --keys <public-keys.json> <policy> [--context <ctx>]
+  counterpoise sign-batch <file-or-dir...> --keys <private-keys.json> <policy> --out-dir <dir> [--context <ctx>] [--split-proofs]
+  counterpoise verify-batch <dir-or-file> --root <root.cp.sig.json> --proofs <proofs.cp.json> --keys <public-keys.json> <policy> [--item <itemId>] [--context <ctx>]
   counterpoise bench
+
+<policy> is either --policy <preset> or --policy-file <policy.json> (a cp.policy.v1 document;
+see schema/cp-policy-v1.schema.json). Exactly one is required.
+
+keygen writes private keys only to a file, created with owner-only permissions (0600 on POSIX)
+and never overwriting an existing file unless --force is given.
 
 Presets: ${Object.keys(POLICY_PRESETS).join(", ")}
 `;
@@ -78,12 +87,77 @@ function parseFlags(args: readonly string[]): {
 }
 
 function resolvePreset(name: string | undefined): CryptoPolicy {
-  if (!name || !(name in POLICY_PRESETS)) {
+  if (!name || !Object.hasOwn(POLICY_PRESETS, name)) {
     throw new Error(
       `Unknown or missing --policy preset "${name ?? ""}". Valid presets: ${Object.keys(POLICY_PRESETS).join(", ")}`,
     );
   }
   return POLICY_PRESETS[name as BuiltinPolicyPresetName];
+}
+
+/** Resolve --policy <preset> or --policy-file <cp.policy.v1 JSON>; exactly one must be given. */
+function resolvePolicy(flags: Map<string, string>): CryptoPolicy {
+  const preset = flags.get("policy");
+  const file = flags.get("policy-file");
+  if (preset !== undefined && file !== undefined) {
+    throw new Error("Give either --policy <preset> or --policy-file <policy.json>, not both");
+  }
+  if (file === undefined) return resolvePreset(preset);
+  if (file === "true") throw new Error("--policy-file needs a path to a cp.policy.v1 JSON document");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new Error(
+      `Could not read policy file ${file}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  return parsePolicyDocument(parsed);
+}
+
+/**
+ * Batch item IDs become file paths (split-proof sidecars, verify-batch lookups), so they
+ * must be plain relative POSIX paths: no absolute paths, drive letters, backslashes,
+ * empty, "." or ".." segments, or control characters.
+ */
+function assertSafeItemId(itemId: string): void {
+  const problem =
+    itemId.length === 0
+      ? "is empty"
+      : /[\u0000-\u001f\u007f]/.test(itemId)
+        ? "contains control characters"
+        : itemId.includes("\\")
+          ? "contains a backslash"
+          : itemId.startsWith("/") || /^[A-Za-z]:/.test(itemId)
+            ? "is an absolute path"
+            : itemId.split("/").some((seg) => seg === "" || seg === "." || seg === "..")
+              ? 'contains an empty, "." or ".." path segment'
+              : undefined;
+  if (problem !== undefined) {
+    throw new Error(
+      `Batch item ID ${JSON.stringify(itemId)} ${problem}. Item IDs must be relative paths inside ` +
+        "the signed tree; sign files from a directory target or run from a parent directory.",
+    );
+  }
+}
+
+function isInside(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+/** Write a secret file owner-only, refusing to clobber an existing file unless forced. */
+function writeSecretFile(path: string, contents: string, force: boolean): void {
+  try {
+    writeFileSync(path, contents, { encoding: "utf8", mode: 0o600, flag: force ? "w" : "wx" });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error(`${path} already exists; refusing to overwrite private keys (pass --force to replace it)`);
+    }
+    throw err;
+  }
+  // mode only applies when the file is created; tighten an overwritten file too.
+  if (process.platform !== "win32") chmodSync(path, 0o600);
 }
 
 function toPosixPath(p: string): string {
@@ -254,18 +328,49 @@ async function main(): Promise<void> {
           `Invalid or missing --alg. Supported: ${Object.keys(ALGORITHM_REGISTRY).join(", ")}`,
         );
       }
+      const outPath = flags.get("out");
+      if (!outPath || outPath === "true") {
+        throw new Error(
+          "keygen requires --out <private-keys.json>: private keys are never printed to stdout " +
+            "(terminal scrollback and CI logs leak them). Use --public-out to also write a shareable public-key file.",
+        );
+      }
+      const publicOut = flags.get("public-out");
+      if (publicOut === "true") throw new Error("--public-out needs a path");
+      if (publicOut !== undefined && resolve(publicOut) === resolve(outPath)) {
+        throw new Error("--public-out must differ from --out");
+      }
+      const force = flags.get("force") === "true";
       const ring = new Keyring();
       const kp = ring.generate(alg, flags.get("id"));
       const out = {
         publicKeys: ring.exportPublicKeys(),
         privateKeys: ring.exportPrivateKeys(),
       };
+      writeSecretFile(outPath, JSON.stringify(out, null, 2) + "\n", force);
+      if (publicOut !== undefined) {
+        writeFileSync(publicOut, JSON.stringify({ publicKeys: out.publicKeys }, null, 2) + "\n", {
+          encoding: "utf8",
+          flag: force ? "w" : "wx",
+        });
+      }
+      console.log(
+        `Generated ${kp.alg} key "${kp.keyId}" -> ${outPath} (owner-only)` +
+          (publicOut !== undefined ? `; public key -> ${publicOut}` : ""),
+      );
+      return;
+    }
+
+    case "policy-export": {
+      const name = positional[0];
+      const doc = policyToDocument(resolvePreset(name));
+      const text = JSON.stringify({ $schema: "https://github.com/gregmking/counterpoise/blob/main/schema/cp-policy-v1.schema.json", ...doc }, null, 2) + "\n";
       const outPath = flags.get("out");
-      if (outPath) {
-        writeFileSync(outPath, JSON.stringify(out, null, 2) + "\n", "utf8");
-        console.log(`Generated ${kp.alg} key "${kp.keyId}" -> ${outPath}`);
+      if (outPath && outPath !== "true") {
+        writeFileSync(outPath, text, { encoding: "utf8", flag: flags.get("force") === "true" ? "w" : "wx" });
+        console.log(`Wrote ${name} as ${doc.v} -> ${outPath}`);
       } else {
-        console.log(JSON.stringify(out, null, 2));
+        process.stdout.write(text);
       }
       return;
     }
@@ -280,8 +385,8 @@ async function main(): Promise<void> {
 
     case "policy-check": {
       const file = positional[0];
-      if (!file) throw new Error("Usage: counterpoise policy-check <artifact.json> --policy <preset>");
-      const policy = resolvePreset(flags.get("policy"));
+      if (!file) throw new Error("Usage: counterpoise policy-check <artifact.json> (--policy <preset> | --policy-file <policy.json>)");
+      const policy = resolvePolicy(flags);
       const artifact = JSON.parse(readFileSync(file, "utf8")) as CounterpoiseArtifact;
       const evaluation = evaluateArtifact(artifact, policy);
       const upgrade = needsUpgrade(artifact, policy);
@@ -301,7 +406,7 @@ async function main(): Promise<void> {
           "Usage: counterpoise verify <payload-file> <bundle.json> --keys <public-keys.json> --policy <preset> [--context <ctx>]",
         );
       }
-      const policy = resolvePreset(flags.get("policy"));
+      const policy = resolvePolicy(flags);
       const payload = readFileSync(payloadFile);
       const bundle = JSON.parse(readFileSync(bundleFile, "utf8")) as SignatureBundle;
       const rawKeys = JSON.parse(readFileSync(keysFile, "utf8")) as
@@ -331,7 +436,7 @@ async function main(): Promise<void> {
           "Usage: counterpoise sign-batch <file-or-dir...> --keys <private-keys.json> --policy <preset> --out-dir <dir> [--context <ctx>] [--split-proofs]",
         );
       }
-      const policy = resolvePreset(flags.get("policy"));
+      const policy = resolvePolicy(flags);
       const rawKeys = JSON.parse(readFileSync(keysFile, "utf8")) as
         | SerializedPrivateKeyRecord[]
         | { privateKeys: SerializedPrivateKeyRecord[] };
@@ -348,6 +453,7 @@ async function main(): Promise<void> {
       if (items.length === 0) {
         throw new Error("No files found to sign");
       }
+      for (const item of items) assertSafeItemId(item.itemId);
 
       const context = flags.get("context");
       const result = await signBatch(items, {
@@ -364,8 +470,12 @@ async function main(): Promise<void> {
       writeFileSync(proofsPath, JSON.stringify(result.proofs, null, 2) + "\n", "utf8");
 
       if (flags.get("split-proofs") === "true") {
+        const proofsDir = resolve(outDir, "proofs");
         for (const [itemId, proof] of Object.entries(result.proofs)) {
-          const sidecar = resolve(outDir, "proofs", `${itemId}.cp.proof.json`);
+          const sidecar = resolve(proofsDir, `${itemId}.cp.proof.json`);
+          if (!isInside(proofsDir, sidecar)) {
+            throw new Error(`Refusing to write proof for ${JSON.stringify(itemId)} outside ${proofsDir}`);
+          }
           mkdirSync(dirname(sidecar), { recursive: true });
           writeFileSync(sidecar, JSON.stringify(proof, null, 2) + "\n", "utf8");
         }
@@ -397,7 +507,7 @@ async function main(): Promise<void> {
           "Usage: counterpoise verify-batch <dir-or-file> --root <root.cp.sig.json> --proofs <proofs.cp.json> --keys <public-keys.json> --policy <preset> [--item <itemId>] [--context <ctx>]",
         );
       }
-      const policy = resolvePreset(flags.get("policy"));
+      const policy = resolvePolicy(flags);
       const rootBundle = JSON.parse(readFileSync(rootFile, "utf8")) as MerkleRootBundle;
       const rawKeys = JSON.parse(readFileSync(keysFile, "utf8")) as
         | SerializedPublicKeyRecord[]
@@ -446,7 +556,7 @@ async function main(): Promise<void> {
 
       for (const [itemId, proof] of entries) {
         const candidatePath = resolve(baseDir, itemId);
-        if (candidatePath !== baseDir && !candidatePath.startsWith(baseDir + sep)) {
+        if (!isInside(baseDir, candidatePath)) {
           failures.push({ itemId, reason: "Item path escapes target directory" });
           continue;
         }

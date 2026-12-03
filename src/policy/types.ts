@@ -27,7 +27,8 @@ export type PolicyFindingCode =
   | "KEY_NOT_YET_VALID"
   | "INSUFFICIENT_QUANTUM_RESISTANT_DIVERSITY"
   | "DISTRUSTED_ALGORITHM"
-  | "NO_TRUSTED_ALGORITHM";
+  | "NO_TRUSTED_ALGORITHM"
+  | "MODULE_RANK_TOO_LOW";
 
 /**
  * Findings that block an operation even when the policy runs in "audit" mode.
@@ -81,6 +82,13 @@ export interface PolicyRuleSet {
    * (e.g., SLH-DSA-128s alongside ML-DSA-87) never lowers effective security.
    */
   readonly minNistSecurityLevel?: NistSecurityLevel;
+  /**
+   * Minimum module rank for every TRUSTED module-lattice algorithm present (ML-KEM k = 2/3/4;
+   * ML-DSA min(k, l) = 4/5/7). Unlike minNistSecurityLevel this applies to each lattice
+   * component, not just the strongest primitive. The Nov 2026 quantum module-lattice algorithm
+   * is exponential in a polynomial of the rank, so rank is the margin to watch if it improves.
+   */
+  readonly minModuleRank?: number;
   readonly allowedFamilies?: readonly AlgorithmFamily[];
   readonly disallowedFamilies?: readonly AlgorithmFamily[];
   /**

@@ -70,7 +70,7 @@ export type PrivateKeyResolver = (
 
 /**
  * Pluggable cryptographic backend interface.
- * Counterpoise ships with NodeCryptoProvider (zero-dependency Node.js >= 26 OpenSSL 3.5+);
+ * Counterpoise ships with NodeCryptoProvider (zero-dependency Node.js >= 24.7, OpenSSL 3.5+);
  * custom providers can wrap HSMs, Cloud KMS, WebCrypto, or alternative PQC backends.
  *
  * `keyId` is passed alongside `privateKeyDer` on private-key operations so KMS/HSM

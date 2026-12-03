@@ -11,9 +11,9 @@ through declarative local policies.**
 Instead of scattering `"Ed25519"` or `"ML-DSA-87"` across a codebase, applications sign and seal
 against a policy that names *what mathematical properties must hold*—such as requiring two
 independent assumption classes, deprecating 256-bit elliptic curves with audit telemetry, enforcing
-CNSA 2.0, or failing over to stateless hash-based signatures. Every primitive runs inside Node.js
-26's native `node:crypto` (OpenSSL 3.5+ FIPS 203/204/205), with zero runtime dependencies and zero
-custom cryptography.
+CNSA 2.0, or failing over to stateless hash-based signatures. Every primitive runs inside Node.js's
+native `node:crypto` (Node 24.7+ or 26, OpenSSL 3.5+ FIPS 203/204/205), with zero runtime
+dependencies and zero custom cryptography.
 
 - **[Project page](https://gregmking.com/projects/counterpoise):** overview, design trade-offs, and
   benchmark figures.
@@ -199,8 +199,11 @@ flowchart LR
 | I-11 Key revocation & validity windows | `revokedKeyIds` and not-yet-valid keys hard-block all operations, even in `audit` mode; expired keys are rejected on `sign`/`verify`/`seal`, while `open()` warns and flags `needsUpgrade` so archives can still be `reseal()`ed |
 | I-12 Distrusted classes never satisfy policy | A distrusted family or assumption class is still verified (stripping protection holds) but never counts toward diversity, quantum-resistance, CNSA, NIST-level, or required-class rules; a bundle with nothing trusted fails with `NO_TRUSTED_ALGORITHM` |
 | I-13 Creation is stricter than acceptance | Stage-specific `signing` / `verification` / `encryption` / `decryption` rules let a policy refuse new classical-only artifacts, distrust existing classical-only signatures, and still open existing classical envelopes for `reseal()` |
+| I-14 Rank floors per lattice algorithm | `minModuleRank` checks every trusted module-lattice algorithm (ML-KEM `k` = 2/3/4, ML-DSA `min(k,l)` = 4/5/7), so a strong partner cannot carry a low-rank one: `ML-KEM-512` is refused for new envelopes under `nsa-dec2026-transition`, and `ML-DSA-44` for hedged signatures |
+| I-15 Sender authentication without forwarding | `openAuthenticated()` accepts a `sealAuthenticated()` envelope only if the sender's `cp.sig.v1` signature verifies under local policy **and** the envelope's grants are exactly the recipients the sender signed for, with the opener's own public-key hashes matching; a recipient who re-seals the signed message to a third party is detected |
+| I-16 Policy files cannot silently weaken | `cp.policy.v1` documents reject unknown keys, unknown families and classes, duplicates, and malformed values, so a typo such as `requireQuantumResistent` fails loudly instead of being ignored |
 
-Every invariant has unit and adversarial tests in [`test/`](test/) (54 tests across 14 suites), plus
+Every invariant has unit and adversarial tests in [`test/`](test/) (73 tests across 18 suites), plus
 language-agnostic conformance fixtures in
 [`vectors/cp-v1-conformance.json`](vectors/cp-v1-conformance.json) and
 [`vectors/cp-v1-merkle-conformance.json`](vectors/cp-v1-merkle-conformance.json).
@@ -217,7 +220,7 @@ application code—and is **not** a drop-in replacement for audited, standardize
 
 - **Need an audited multi-language encryption SDK today?** Use **Google Tink** (mature KMS/HSM
   integrations and keyset rotation). Counterpoise adds two-axis `family` vs. `assumptionClass`
-  policies, `rewrap` vs. `reseal` HNDL recommendations, and Merkle batching on top of Node 26's
+  policies, `rewrap` vs. `reseal` HNDL recommendations, and Merkle batching on top of Node's
   native FIPS primitives.
 - **Need interoperable OIDC / JWT / JWS tokens across browsers and gateways?** Use **JOSE/COSE
   (`RFC 9964`, `panva/jose`)**. Counterpoise's `cp.sig.v1` targets multi-assumption anti-stripping
@@ -297,41 +300,68 @@ Each preset can set separate `signing` / `verification` and `encryption` / `decr
 `createPolicy({ extends, verification: {...} })` overrides any of them, for example to opt back
 into warn-only legacy verification during a rollout.
 
+Security teams can also keep policies as versioned JSON files (`cp.policy.v1`, with a published
+[JSON Schema](schema/cp-policy-v1.schema.json)) and load them with `--policy-file` in CI or
+`parsePolicyDocument()` at runtime. See
+[`examples/policies/release-signing.policy.json`](examples/policies/release-signing.policy.json):
+
+```json
+{
+  "$schema": "https://github.com/gregmking/counterpoise/blob/main/schema/cp-policy-v1.schema.json",
+  "v": "cp.policy.v1",
+  "id": "example-release-signing@2026-12",
+  "extends": "multi-family-hedged",
+  "signing": { "minNistSecurityLevel": 5, "minModuleRank": 7, "maxArtifactBytes": 65536 },
+  "revokedKeyIds": ["release-2025-compromised"]
+}
+```
+
 The companion CLI inspects artifacts, batch-signs release directories, and acts as a CI policy gate:
 
 ```bash
 counterpoise algorithms
 counterpoise policies
-counterpoise keygen --alg ml-dsa-87 --id release-2026 --out keys.json
+counterpoise policy-export multi-family-hedged --out team.policy.json
+counterpoise keygen --alg ml-dsa-87 --id release-2026 --out keys.json --public-out keys.pub.json
 counterpoise inspect artifact.json
-counterpoise policy-check artifact.json --policy multi-family-hedged
-counterpoise verify payload.txt bundle.json --keys keys.json --policy multi-family-hedged --context release.v1
+counterpoise policy-check artifact.json --policy-file team.policy.json
+counterpoise verify payload.txt bundle.json --keys keys.pub.json --policy multi-family-hedged --context release.v1
 counterpoise sign-batch ./dist --keys keys.json --policy multi-family-hedged --out-dir ./signed --context release.v2 --split-proofs
-counterpoise verify-batch ./dist --root ./signed/root.cp.sig.json --proofs ./signed/proofs.cp.json --keys keys.json --policy multi-family-hedged --context release.v2
+counterpoise verify-batch ./dist --root ./signed/root.cp.sig.json --proofs ./signed/proofs.cp.json --keys keys.pub.json --policy multi-family-hedged --context release.v2
 counterpoise bench
 ```
 
+Every command that takes `--policy <preset>` also takes `--policy-file <policy.json>` (exactly one).
+`keygen` never prints private keys: it writes them to `--out` with owner-only permissions (`0600`
+on POSIX; on Windows the file inherits the folder's ACL) and refuses to overwrite an existing file
+without `--force`. `sign-batch` rejects item IDs that are absolute or contain `..`, empty segments,
+or backslashes, so split-proof sidecars always stay inside `--out-dir/proofs`.
+
 ## Status
 
-`0.3.0` is an **unaudited reference implementation** (ESM-only, zero runtime dependencies). It is
+`0.4.0` is an **unaudited reference implementation** (ESM-only, zero runtime dependencies). It is
 built for evaluation, prototyping, CI policy checks, and architectural reference; seek independent
 cryptographic review before relying on a new wire format (`cp.sig.v1` / `cp.env.v1`) for high-value
 production secrets.
 
 Known costs and boundaries:
 
-- **Requires Node.js 26+ by default.** Native `ML-KEM`, `ML-DSA`, and `SLH-DSA` in `node:crypto`
-  depend on Node 26's bundled OpenSSL 3.5+. Older runtimes or browsers require supplying a custom
-  `CryptoProvider`.
+- **Requires Node.js 24.7+ (CI-tested on Node 24 LTS and 26).** Native `ML-KEM`, `ML-DSA`, and
+  `SLH-DSA` in `node:crypto` depend on the bundled OpenSSL 3.5+. Older runtimes or browsers require
+  supplying a custom `CryptoProvider`.
 - **Key custody belongs in a KMS/HSM.** `Keyring` is a convenience helper for tests, demos, and
   CLIs. Production keys should stay inside AWS KMS, GCP Cloud KMS, Vault, or an HSM via a custom
   `CryptoProvider`. Provider `sign`, `verify`, `encapsulate`, and `decapsulate` may be async (the
   library awaits them), and `sign()` / `decapsulate()` receive `keyId`, so raw private keys never
   need to be exported (see [`examples/custom-kms-provider.ts`](examples/custom-kms-provider.ts),
   which signs and decapsulates over a simulated network boundary).
-- **Envelopes are not sender-authenticated.** Like HPKE base mode, anyone with the recipients'
-  public keys can create a `cp.env.v1` envelope, and `createdAt` / `policyId` are unauthenticated.
-  Sign the plaintext with `cp.sig.v1` for webhooks and tokens that need to prove who sent them.
+- **`seal()` envelopes are not sender-authenticated; `sealAuthenticated()` envelopes are.** Like
+  HPKE base mode, anyone with the recipients' public keys can create a plain `cp.env.v1` envelope,
+  and its `createdAt` / `policyId` are unauthenticated. Use `sealAuthenticated()` /
+  `openAuthenticated()` (sign-then-encrypt with recipient binding, SPEC §6.5) when the recipient
+  must know who sent it. The sender's identity is visible only to recipients, and the signature is
+  transferable proof to them (no deniability). `rewrap()` / `reseal()` by anyone other than the
+  sender change the recipient set, so the result no longer authenticates.
 - **Single-artifact `SLH-DSA` cost.** When payloads cannot be batched (e.g., an individual HTTP
   request or cookie), `ML-DSA-87 + SLH-DSA` still adds 17–29 KB per signature; use `signBatch`
   whenever signing releases, container layers, or manifests of multiple files.
@@ -346,8 +376,8 @@ Known costs and boundaries:
 - **Application-layer scope.** Counterpoise secures envelopes, tokens, webhooks, and artifacts, not
   TLS or SSH transport handshakes.
 
-Next: a second post-quantum KEM class (`HQC` or FrodoKEM) once available in the runtime,
-`--policy-file` support in the CLI, and ready-to-use Cloud KMS `CryptoProvider` packages.
+Next: a second post-quantum KEM class (`HQC` or FrodoKEM) once available in the runtime, and
+ready-to-use Cloud KMS `CryptoProvider` packages.
 
 ## Documentation
 
@@ -367,14 +397,14 @@ Next: a second post-quantum KEM class (`HQC` or FrodoKEM) once available in the 
 npm install
 npm run build
 npm run typecheck
-npm test            # 54 unit, adversarial, key-lifecycle, conformance-vector, and CLI tests
+npm test            # 73 unit, adversarial, key-lifecycle, conformance-vector, and CLI tests
 npm run demo        # 4-phase Tuesday Advisory Drill
 npm run demo:batch  # 100-artifact Merkle batch signing + resignRoot failover
 npm run demo:kms    # non-exportable KMS/HSM CryptoProvider boundary demo
 npm run bench       # reproduces the latency, batch amortization, and wire-overhead tables above
 ```
 
-Requires Node.js 26+.
+Requires Node.js 24.7+ (CI runs Node 24 and 26 on Linux and Windows).
 
 ## License
 

@@ -30,11 +30,12 @@ export const POLICY_PRESETS: Readonly<Record<BuiltinPolicyPresetName, CryptoPoli
   "nsa-dec2026-transition": {
     id: "nsa-dec2026-transition@2026-12",
     description:
-      "Transition policy interpreting the Dec 2026 NSA advisory (which lists only P-384/P-521 among elliptic curves as CNSA-approved) and cryptographer readings that 256-bit curves may be weakened. New signatures and envelopes must include a quantum-resistant algorithm; RFC 10024-style hybrids such as X25519 + ML-KEM-768 remain allowed with a deprecation warning. Existing ecc-256 signatures are distrusted on verify (they must be co-signed by a trusted algorithm), while existing ecc-256 envelopes still open with a reseal recommendation.",
+      "Transition policy interpreting the Dec 2026 NSA advisory (which lists only P-384/P-521 among elliptic curves as CNSA-approved) and cryptographer readings that 256-bit curves may be weakened. New signatures and envelopes must include a quantum-resistant algorithm with module rank >= 3 (ML-KEM-512 is refused for new data); RFC 10024-style hybrids such as X25519 + ML-KEM-768 remain allowed with a deprecation warning. Existing ecc-256 signatures are distrusted on verify (they must be co-signed by a trusted algorithm), while existing ecc-256 envelopes still open with a reseal recommendation.",
     mode: "enforce",
     signing: {
       minDistinctAssumptionClasses: 1,
       requireQuantumResistant: true,
+      minModuleRank: 3,
       deprecatedFamilies: ["ecc-256"],
     },
     verification: {
@@ -48,6 +49,7 @@ export const POLICY_PRESETS: Readonly<Record<BuiltinPolicyPresetName, CryptoPoli
       // Sealing NEW data under classical-only KEMs is exactly the harvest-now-decrypt-later risk.
       minDistinctAssumptionClasses: 1,
       requireQuantumResistant: true,
+      minModuleRank: 3,
       deprecatedFamilies: ["ecc-256"],
     },
     decryption: {
@@ -83,19 +85,21 @@ export const POLICY_PRESETS: Readonly<Record<BuiltinPolicyPresetName, CryptoPoli
   "multi-family-hedged": {
     id: "multi-family-hedged@2026-12",
     description:
-      "Assumption-diversity policy. Signatures need two independent QUANTUM-RESISTANT assumption classes (e.g. ML-DSA + SLH-DSA), so they survive a quantum or classical break of either. Envelopes need two assumption classes plus quantum resistance (e.g. P-384 + ML-KEM-1024): this hedges a classical break of ML-KEM, but against a quantum adversary only the lattice component remains, because no second standardized PQ KEM class ships in OpenSSL yet. Disallows 256-bit elliptic curves.",
+      "Assumption-diversity policy. Signatures need two independent QUANTUM-RESISTANT assumption classes (e.g. ML-DSA + SLH-DSA), so they survive a quantum or classical break of either. Envelopes need two assumption classes plus quantum resistance (e.g. P-384 + ML-KEM-1024): this hedges a classical break of ML-KEM, but against a quantum adversary only the lattice component remains, because no second standardized PQ KEM class ships in OpenSSL yet. Requires module rank >= 5 for ML-DSA and >= 3 for ML-KEM, following the CIRG advice to use the highest security level each application supports. Disallows 256-bit elliptic curves.",
     mode: "enforce",
     signing: {
       minDistinctAssumptionClasses: 2,
       minDistinctQuantumResistantClasses: 2,
       requireQuantumResistant: true,
       minNistSecurityLevel: 3,
+      minModuleRank: 5,
       disallowedFamilies: ["ecc-256"],
     },
     encryption: {
       minDistinctAssumptionClasses: 2,
       requireQuantumResistant: true,
       minNistSecurityLevel: 3,
+      minModuleRank: 3,
       disallowedFamilies: ["ecc-256"],
     },
   },

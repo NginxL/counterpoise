@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schema/cp-policy-v1.schema.json",
+  "v": "cp.policy.v1",
+  "id": "example-release-signing@2026-12",
+  "description": "Release artifacts: two quantum-resistant signature families at Level 5 module rank, with lattice signatures distrusted on verify if the team flips to the lattice emergency.",
+  "extends": "multi-family-hedged",
+  "signing": {
+    "minNistSecurityLevel": 5,
+    "minModuleRank": 7,
+    "maxArtifactBytes": 65536
+  },
+  "revokedKeyIds": ["release-2025-compromised"]
+}

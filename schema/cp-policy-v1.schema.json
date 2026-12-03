@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gregmking/counterpoise/blob/main/schema/cp-policy-v1.schema.json",
+  "title": "Counterpoise declarative crypto policy (cp.policy.v1)",
+  "description": "A versionable crypto policy loaded with `counterpoise ... --policy-file` or `parsePolicyDocument()`. Unknown keys are rejected so a typo can never silently weaken a policy.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "id"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "v": { "const": "cp.policy.v1" },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Policy identifier recorded (informationally) in artifacts it creates, e.g. \"acme-release@2026-12\"."
+    },
+    "description": { "type": "string" },
+    "mode": {
+      "enum": ["enforce", "audit"],
+      "description": "audit reports violations without blocking, except revoked or not-yet-valid keys, which always block."
+    },
+    "extends": {
+      "enum": ["legacy-2025", "nsa-dec2026-transition", "cnsa-2.0", "multi-family-hedged", "hash-only-emergency"],
+      "description": "Built-in preset to inherit; each rule set in this document is merged over that preset's rule set for the same stage, key by key. Without extends, each stage is taken exactly as written."
+    },
+    "signing": { "$ref": "#/$defs/ruleSet", "description": "Applied when creating signatures (sign, signBatch, resign, resignRoot)." },
+    "verification": { "$ref": "#/$defs/ruleSet", "description": "Applied when verifying existing signatures. Omitted: the signing rules apply. Written without extends: complete as written (does not inherit signing keys)." },
+    "encryption": { "$ref": "#/$defs/ruleSet", "description": "Applied when creating envelopes (seal, rewrap/reseal targets)." },
+    "decryption": { "$ref": "#/$defs/ruleSet", "description": "Applied when opening existing envelopes. Omitted: the encryption rules apply. Written without extends: complete as written (does not inherit encryption keys)." },
+    "revokedKeyIds": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Key IDs rejected for every operation, including in audit mode."
+    },
+    "now": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Fixed reference clock for key validity windows (mainly for tests and reproducible audits)."
+    },
+    "allowExpiredKeysForHistoricalVerify": { "type": "boolean" }
+  },
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0, "maximum": 64 },
+    "family": { "enum": ["ecc-256", "ecc-384", "rsa-3072", "structured-lattice", "hash-based"] },
+    "assumptionClass": {
+      "enum": [
+        "elliptic-curve-dlog",
+        "integer-factoring",
+        "module-lattice",
+        "unstructured-lattice",
+        "code-based",
+        "hash-function"
+      ]
+    },
+    "familyList": { "type": "array", "items": { "$ref": "#/$defs/family" }, "uniqueItems": true },
+    "classList": { "type": "array", "items": { "$ref": "#/$defs/assumptionClass" }, "uniqueItems": true },
+    "ruleSet": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "minDistinctAssumptionClasses": { "$ref": "#/$defs/count", "description": "Distinct trusted assumption classes (hedges a break by any adversary)." },
+        "minDistinctQuantumResistantClasses": { "$ref": "#/$defs/count", "description": "Distinct trusted quantum-resistant classes (hedges a quantum adversary)." },
+        "minModuleRank": { "$ref": "#/$defs/count", "description": "Minimum module rank of every trusted module-lattice algorithm (ML-KEM k = 2/3/4; ML-DSA min(k,l) = 4/5/7)." },
+        "requireQuantumResistant": { "type": "boolean" },
+        "requireAllQuantumResistant": { "type": "boolean" },
+        "requireCnsa2": { "type": "boolean" },
+        "minNistSecurityLevel": { "enum": [1, 2, 3, 5] },
+        "allowedFamilies": { "$ref": "#/$defs/familyList" },
+        "disallowedFamilies": { "$ref": "#/$defs/familyList" },
+        "deprecatedFamilies": { "$ref": "#/$defs/familyList" },
+        "distrustedFamilies": { "$ref": "#/$defs/familyList", "description": "Still verified cryptographically, but counts toward no rule." },
+        "distrustedAssumptionClasses": { "$ref": "#/$defs/classList" },
+        "requiredAssumptionClasses": { "$ref": "#/$defs/classList" },
+        "disallowedAssumptionClasses": { "$ref": "#/$defs/classList" },
+        "maxArtifactBytes": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

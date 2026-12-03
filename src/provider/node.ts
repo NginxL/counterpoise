@@ -91,7 +91,7 @@ function ecdsaDigestFor(alg: SigAlgorithmId): string | null {
 }
 
 /**
- * Zero-dependency reference CryptoProvider backed directly by Node.js >= 26
+ * Zero-dependency reference CryptoProvider backed directly by Node.js >= 24.7 (CI-tested on 24 and 26)
  * native OpenSSL >= 3.5 FIPS 203/204/205 and classical primitives.
  */
 export class NodeCryptoProvider implements CryptoProvider {
@@ -100,7 +100,7 @@ export class NodeCryptoProvider implements CryptoProvider {
   constructor() {
     if (typeof pqcCrypto.encapsulate !== "function" || typeof pqcCrypto.decapsulate !== "function") {
       throw new Error(
-        "Counterpoise requires Node.js >= 24.7 (recommended >= 26.0) with native ML-KEM/ML-DSA/SLH-DSA support in node:crypto.",
+        "Counterpoise requires Node.js >= 24.7 (tested on 24 LTS and 26) with native ML-KEM/ML-DSA/SLH-DSA support in node:crypto.",
       );
     }
   }
@@ -162,7 +162,7 @@ export class NodeCryptoProvider implements CryptoProvider {
     });
     assertKeyMatchesAlgorithm(recipientKey, alg);
 
-    if (alg === "ml-kem-768" || alg === "ml-kem-1024") {
+    if (alg === "ml-kem-512" || alg === "ml-kem-768" || alg === "ml-kem-1024") {
       const { ciphertext, sharedKey } = pqcCrypto.encapsulate(recipientKey);
       return {
         enc: toUint8Array(ciphertext),
@@ -195,7 +195,7 @@ export class NodeCryptoProvider implements CryptoProvider {
     });
     assertKeyMatchesAlgorithm(recipientPriv, alg);
 
-    if (alg === "ml-kem-768" || alg === "ml-kem-1024") {
+    if (alg === "ml-kem-512" || alg === "ml-kem-768" || alg === "ml-kem-1024") {
       const shared = pqcCrypto.decapsulate(recipientPriv, enc);
       return toUint8Array(shared);
     }

@@ -61,6 +61,7 @@ Every primitive supported by Counterpoise carries structured metadata separating
 | `ed25519` | RFC 8032 | `ecc-256` | `elliptic-curve-dlog` | No | 1 | No | 64 B |
 | `ecdsa-p256` | FIPS 186-5 | `ecc-256` | `elliptic-curve-dlog` | No | 1 | No | ~72 B |
 | `ecdsa-p384` | FIPS 186-5 | `ecc-384` | `elliptic-curve-dlog` | No | 3 | No *(CNSA 1.0 stopgap)* | ~104 B |
+| `ml-dsa-44` | FIPS 204 | `structured-lattice` | `module-lattice` | Yes | 2 | No | 2,420 B |
 | `ml-dsa-65` | FIPS 204 | `structured-lattice` | `module-lattice` | Yes | 3 | No | 3,309 B |
 | `ml-dsa-87` | FIPS 204 | `structured-lattice` | `module-lattice` | Yes | 5 | Yes | 4,627 B |
 | `slh-dsa-sha2-128s` | FIPS 205 | `hash-based` | `hash-function` | Yes | 1 | No | 7,856 B |
@@ -74,8 +75,19 @@ Every primitive supported by Counterpoise carries structured metadata separating
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: | ---: |
 | `x25519` | RFC 7748 | `ecc-256` | `elliptic-curve-dlog` | No | 1 | No | 32 B |
 | `ecdh-p384` | SP 800-56A | `ecc-384` | `elliptic-curve-dlog` | No | 3 | No *(CNSA 1.0 stopgap)* | 97 B |
+| `ml-kem-512` | FIPS 203 | `structured-lattice` | `module-lattice` | Yes | 1 | No | 768 B |
 | `ml-kem-768` | FIPS 203 | `structured-lattice` | `module-lattice` | Yes | 3 | No | 1,088 B |
 | `ml-kem-1024` | FIPS 203 | `structured-lattice` | `module-lattice` | Yes | 5 | Yes | 1,568 B |
+
+`ml-dsa-44` and `ml-kem-512` were added in `v0.4` so that policies can *name and refuse* them;
+no preset accepts them for new artifacts.
+
+**Module rank (`v0.4`).** Module-lattice algorithms carry `moduleRank`: ML-KEM's `k` (2 / 3 / 4
+for 512 / 768 / 1024) and ML-DSA's `min(k, l)` for its `k × l` matrix (4 / 5 / 7 for 44 / 65 / 87).
+The quantum module-lattice algorithm in Anthropic's November 30, 2026 papers has a cost that grows
+exponentially in a polynomial of the module rank, so rank is a more direct margin than NIST
+category alone when that line of work is the concern. Rank is metadata for the `minModuleRank`
+rule (§7.1); it is not a security estimate.
 
 #### Symmetric & Hash Primitives
 * **AEAD:** `aes-256-gcm` (256-bit key, 96-bit random nonce, 128-bit authentication tag).
@@ -259,6 +271,61 @@ AAD_payload =
 
 Counterpoise exposes **both** operations explicitly and defaults `needsUpgrade()` recommendations to `action: "reseal"` whenever an envelope's grant relies on a disallowed or deprecated classical KEM family.
 
+### 6.5 Sender-Authenticated Envelopes (`sealAuthenticated` / `openAuthenticated`, `v0.4`)
+
+A plain `cp.env.v1` envelope is anonymous public-key encryption. `sealAuthenticated()` adds sender
+authentication by **sign-then-encrypt with recipient binding**, without changing the envelope wire
+format: the authentication lives inside the AEAD-protected plaintext.
+
+**Recipient binding.** For every grant the sender seals to, sorted by `grantId`, and every
+recipient key in it, sorted by `(alg, keyId)`:
+
+```text
+Binding = U32BE(numGrants)
+       || for each grant:  LP(grantId) || U32BE(numComponents)
+          || for each key: LP(alg) || LP(keyId) || LP(SHA3-256(pk_DER))
+```
+
+**Signed transcript.** The sender produces a direct `cp.sig.v1` bundle (any signer set allowed by
+its signing policy, e.g. `ML-DSA-87 + SLH-DSA`) with `context` equal to the envelope's context, over:
+
+```text
+M_auth = "counterpoise.authenv.v1" || 0x00 || LP(context) || LP(Binding) || LP(body)
+```
+
+**Inner frame.** The envelope plaintext is
+
+```text
+"counterpoise.authpayload.v1" || 0x00 || LP(UTF8(JSON(header))) || LP(body)
+header = { "v": "cp.authpayload.v1", "recipients": [ { grantId, components: [ { alg, keyId, pk } ] } ], "signature": <cp.sig.v1 direct bundle> }
+```
+
+where `pk` is the unpadded base64url `SHA3-256(pk_DER)`.
+
+**Opening.** `openAuthenticated()` runs `open()` under the opener's decryption policy, then rejects
+unless all of the following hold:
+
+1. The plaintext carries the frame (plain `seal()` envelopes are rejected) with no trailing bytes.
+2. The header's `recipients` name exactly the envelope's grants: same `grantId`s, and the same
+   `(alg, keyId)` components in the same order.
+3. For the grant the opener decrypted, each committed `pk` hash equals `SHA3-256` of the opener's
+   own public key.
+4. The signature verifies over `M_auth` against the caller's **sender** key resolver under the
+   caller's sender policy (verification stage; defaults to the opener's policy), with
+   `expectedContext` set to the envelope's context.
+
+Checks 2 and 3 stop **surreptitious forwarding**: a recipient who decrypts the signed frame and
+re-seals it to a third party produces an envelope whose grants (or key hashes, if they reuse the
+original `keyId`s) differ from what the sender signed. A signature failure throws
+`CounterpoiseCryptoError`; a policy rejection throws `CounterpoisePolicyError`.
+
+**Properties and limits.** The sender's identity is visible only to recipients. The signature is
+transferable: a recipient can prove to others that the sender signed the body for that recipient
+set (no deniability). `rewrap()` / `reseal()` by anyone other than the sender changes the grants,
+so the result no longer authenticates; the sender must re-run `sealAuthenticated()`. The outer
+`createdAt` and `policyId` stay unauthenticated, while the inner signature's `createdAt` is
+signed but sender-supplied.
+
 ---
 
 ## 7. Declarative Policy Engine (`cp.policy.v1`)
@@ -269,6 +336,7 @@ Counterpoise exposes **both** operations explicitly and defaults `needsUpgrade()
 interface PolicyRuleSet {
   minDistinctAssumptionClasses?: number;       // distinct TRUSTED assumption classes (any adversary)
   minDistinctQuantumResistantClasses?: number; // distinct TRUSTED quantum-resistant classes (quantum adversary)
+  minModuleRank?: number;                      // EVERY trusted module-lattice algorithm must have rank >= this (v0.4)
   requireQuantumResistant?: boolean;           // at least one trusted primitive must be PQ
   requireAllQuantumResistant?: boolean;        // every trusted primitive must be PQ
   requireCnsa2?: boolean;                      // at least one trusted primitive must be CNSA 2.0 approved
@@ -323,6 +391,13 @@ reach 2 today (`module-lattice` + `hash-function`). KEMs cannot until a second p
 class (`unstructured-lattice` such as FrodoKEM, or `code-based` such as HQC) ships in the runtime.
 Both classes are already reserved in `AssumptionClass` for custom providers.
 
+**Module-rank floors (`v0.4`).** `minModuleRank` is checked per algorithm: every *trusted*
+module-lattice algorithm must reach it, and a failure is `MODULE_RANK_TOO_LOW`. This differs from
+`minNistSecurityLevel`, which only the strongest primitive must meet, because a rank floor guards
+against a module-lattice-specific attack, and a strong partner of another class does not raise a
+weak lattice component's margin. Distrusted algorithms are not rank-checked, since they count for
+nothing.
+
 **Non-overridable findings (`v0.3`).** `KEY_REVOKED` and `KEY_NOT_YET_VALID` block the operation
 even when `mode: "audit"`. Audit mode exists to observe migration gaps, not to use revoked keys.
 
@@ -330,19 +405,53 @@ even when `mode: "audit"`. Audit mode exists to observe migration gaps, not to u
 
 1. **`legacy-2025`**: baseline permissive preset allowing `ecc-256` (`Ed25519`, `X25519`, `P-256`). Useful for demos, migration baselines, benchmarks, and for publishers re-reading their *own* legacy artifacts from trusted storage before `resign()` / `resignRoot()`.
 2. **`nsa-dec2026-transition`**: an *interpretation* of the 2 December 2026 NSA advisory, which directs national security system owners to inventory algorithms not approved in CNSA 1.0/2.0 (among elliptic curves, only P-384 and P-521 are approved) and accommodates RFC 10024 hybrid key exchange. It also follows cryptographers' reading that 256-bit curves may be weakened classically. The advisory itself does not label any curve "deprecated".
-   * `signing` / `encryption`: require a quantum-resistant algorithm, so new `Ed25519`-only signatures and `X25519`-only envelopes are refused. Hybrids such as `X25519 + ML-KEM-768` remain allowed with a `DEPRECATED_FAMILY` warning.
+   * `signing` / `encryption`: require a quantum-resistant algorithm, so new `Ed25519`-only signatures and `X25519`-only envelopes are refused. Hybrids such as `X25519 + ML-KEM-768` remain allowed with a `DEPRECATED_FAMILY` warning. `minModuleRank: 3` refuses `ML-KEM-512` for new envelopes (`v0.4`); existing ones still open.
    * `verification`: `distrustedFamilies: ["ecc-256"]`, so `Ed25519`- or `P-256`-only bundles fail and bundles co-signed by `P-384`, `ML-DSA`, or `SLH-DSA` pass on the trusted leg. Operators who accept the risk can override `verification` with `deprecatedFamilies` for warn-only legacy verification.
    * `decryption`: `deprecatedFamilies: ["ecc-256"]`, so existing envelopes open and are flagged for `reseal`.
 3. **`cnsa-2.0`**: CNSA 2.0 *algorithm* alignment: `requireAllQuantumResistant`, `requireCnsa2`, `minNistSecurityLevel: 5`, `disallowedFamilies: ["ecc-256", "ecc-384"]`. It does not make `cp.v1` artifacts CNSA 2.0-conformant end to end: transcripts and Merkle trees use `SHA3-256`, while CNSA 2.0 specifies SHA-384/512, and CNSA 2.0 lists LMS/XMSS rather than `SLH-DSA` for software signing.
 4. **`multi-family-hedged`**:
-   * Signing: `minDistinctAssumptionClasses: 2`, `minDistinctQuantumResistantClasses: 2` (e.g., `ml-dsa-87` + `slh-dsa-*`), `minNistSecurityLevel: 3`, no `ecc-256`.
-   * Encryption: `minDistinctAssumptionClasses: 2` plus quantum resistance (e.g., `ecdh-p384` + `ml-kem-1024`). This hedges a classical break of `ML-KEM`; against a quantum adversary only the lattice component remains (see 7.1).
+   * Signing: `minDistinctAssumptionClasses: 2`, `minDistinctQuantumResistantClasses: 2` (e.g., `ml-dsa-87` + `slh-dsa-*`), `minNistSecurityLevel: 3`, `minModuleRank: 5` (refuses `ML-DSA-44`), no `ecc-256`.
+   * Encryption: `minDistinctAssumptionClasses: 2` plus quantum resistance and `minModuleRank: 3` (e.g., `ecdh-p384` + `ml-kem-1024`). This hedges a classical break of `ML-KEM`; against a quantum adversary only the lattice component remains (see 7.1).
 5. **`hash-only-emergency`**: response to a hypothetical structured-lattice break.
    * `signing`: only `SLH-DSA` (`requiredAssumptionClasses: ["hash-function"]`, `disallowedAssumptionClasses: ["elliptic-curve-dlog", "module-lattice"]`).
    * `verification`: the same classes are *distrusted* rather than disallowed, so existing `ML-DSA + SLH-DSA` bundles and Merkle roots keep verifying on their `SLH-DSA` leg (flagged `resign`), while lattice-only bundles fail.
    * `encryption`: Level 5 CNSA 2.0 `ML-KEM-1024` (no standardized non-lattice KEM ships natively yet).
 
-### 7.3 `CryptoProvider` (`v0.3`)
+### 7.3 Policy Documents (`cp.policy.v1` JSON, `v0.4`)
+
+Policies can be stored as versioned JSON and loaded with `parsePolicyDocument()` or the CLI's
+`--policy-file`. The published JSON Schema is `schema/cp-policy-v1.schema.json` (also exported as
+`counterpoise/schema/cp-policy-v1.schema.json`).
+
+```json
+{
+  "v": "cp.policy.v1",
+  "id": "acme-release@2026-12",
+  "description": "optional",
+  "mode": "enforce",
+  "extends": "multi-family-hedged",
+  "signing": { "minModuleRank": 7 },
+  "verification": { },
+  "encryption": { },
+  "decryption": { },
+  "revokedKeyIds": ["..."],
+  "now": "2026-12-03T00:00:00Z",
+  "allowExpiredKeysForHistoricalVerify": false
+}
+```
+
+* `v` and `id` are required. Every other key is optional; **unknown keys are errors** at the top
+  level and in rule sets, as are unknown families or assumption classes, duplicate list items, and
+  out-of-range values. All problems are reported together in `CounterpoisePolicyDocumentError.issues`.
+  This keeps a typo from silently weakening a security policy.
+* With `extends`, each rule set is merged over that preset's rule set for the same stage, key by
+  key (as `createPolicy`). Without `extends`, each stage is taken exactly as written. An omitted
+  `verification` / `decryption` stage still falls back to `signing` / `encryption` at evaluation
+  time.
+* `policyToDocument()` (CLI: `policy-export <preset>`) serializes any policy as a standalone
+  document, and every built-in preset round-trips exactly. Runtime-only `onAuditEvent` is dropped.
+
+### 7.4 `CryptoProvider` (`v0.3`)
 
 Asymmetric operations (`sign`, `verify`, `encapsulate`, `decapsulate`) may return a `Promise`, and
 the library awaits them, so a provider can call AWS KMS, GCP Cloud KMS, Azure Key Vault, Vault
@@ -364,11 +473,14 @@ local. Consequently `sign`, `seal`, and `signBatch` return Promises as of `v0.3`
 | **Forged legacy signature after a family break** | Verification-stage `distrustedFamilies` / `distrustedAssumptionClasses` stop a forgeable family from satisfying policy on its own, while co-signed bundles continue to verify on their trusted legs. `createdAt` is signer-supplied and is never treated as proof of age; use a trusted timestamp or transparency log for that. |
 | **Use of revoked keys under audit mode** | `KEY_REVOKED` and `KEY_NOT_YET_VALID` are non-overridable and block even in `mode: "audit"`. |
 | **Silent HNDL exposure after `rewrap`** | Explicit API separation between `rewrap` (DEK preserved) and `reseal` (fresh DEK + re-encryption), with `needsUpgrade` explicitly recommending `reseal` for deprecated classical KEMs. |
+| **Surreptitious forwarding of a signed, encrypted message** (`v0.4`) | `sealAuthenticated()` signs the full recipient binding (grant IDs, key IDs, public-key hashes); `openAuthenticated()` rejects envelopes whose grants or the opener's key hashes differ from that binding. |
+| **Typo or unknown rule in a policy file silently weakening it** (`v0.4`) | `cp.policy.v1` parsing rejects unknown keys and values outright; CI loads the same file it reviews. |
+| **Private keys leaking through the CLI** (`v0.4`) | `keygen` writes keys only to a file (owner-only on POSIX, never overwriting without `--force`) and never to stdout; batch item IDs that are absolute or contain `..` are rejected before any sidecar file is written. |
 | **Transport / header blowup (`431`)** | Optional `maxArtifactBytes` budget checks surface size violations during signing/verification and audit telemetry before production rollout. |
 
 ### Out-of-Scope Threats
 * Compromise of the host OS, Node.js/OpenSSL runtime, or private key storage (KMS/HSM integration is supported via the async `CryptoProvider` / key-resolver hooks, not enforced by the library).
-* Sender authentication for `cp.env.v1`. Envelopes are anonymous public-key encryption (like HPKE base mode): anyone holding the recipients' public keys can create one, any co-recipient learns the DEK, and `createdAt` / `policyId` are unauthenticated. Sign the plaintext (or the envelope) with `cp.sig.v1` when the recipient needs to know who sent it.
+* Sender authentication for plain `seal()` envelopes. These are anonymous public-key encryption (like HPKE base mode): anyone holding the recipients' public keys can create one, any co-recipient learns the DEK, and `createdAt` / `policyId` are unauthenticated. Use `sealAuthenticated()` (§6.5) when the recipient needs to know who sent it. Even then, co-recipients in a multi-grant envelope share the DEK, and sender signatures are not deniable.
 * Side-channel attacks inside the underlying OpenSSL primitives (delegated to OpenSSL 3.5+ constant-time implementations).
 
 ---

@@ -360,6 +360,8 @@ export interface UnwrappedGrant {
   readonly grant: EnvelopeGrant;
   readonly dek: Uint8Array;
   readonly policy: PolicyEvaluationResult;
+  /** The opener's private keys for this grant, in the grant's component order. */
+  readonly keys: readonly PrivateKeyRecord[];
 }
 
 /**
@@ -494,7 +496,7 @@ export async function unwrapEnvelopeDek(
         );
       }
 
-      return { grant, dek, policy: policyResult };
+      return { grant, dek, policy: policyResult, keys };
     } catch (err) {
       if (err instanceof CounterpoisePolicyError) {
         throw err;
@@ -516,8 +518,18 @@ export async function open(
   envelope: EncryptedEnvelope,
   options: OpenOptions,
 ): Promise<OpenResult> {
+  const { result } = await openWithGrant(envelope, options);
+  return result;
+}
+
+/** open() that also returns the unwrapped grant (used by openAuthenticated). */
+export async function openWithGrant(
+  envelope: EncryptedEnvelope,
+  options: OpenOptions,
+): Promise<{ result: OpenResult; unwrapped: UnwrappedGrant }> {
   const provider = options.provider ?? defaultCryptoProvider();
-  const { grant, dek, policy } = await unwrapEnvelopeDek(envelope, options);
+  const unwrapped = await unwrapEnvelopeDek(envelope, options);
+  const { grant, dek, policy } = unwrapped;
 
   const nonce = decodeBase64Url(envelope.nonce, "nonce");
   const ciphertext = decodeBase64Url(envelope.ciphertext, "ciphertext");
@@ -534,10 +546,13 @@ export async function open(
   }
 
   return {
-    plaintext,
-    matchedGrantId: grant.grantId,
-    declaredPolicyId: envelope.policyId,
-    context: envelope.context,
-    policy,
+    result: {
+      plaintext,
+      matchedGrantId: grant.grantId,
+      declaredPolicyId: envelope.policyId,
+      context: envelope.context,
+      policy,
+    },
+    unwrapped,
   };
 }

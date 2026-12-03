@@ -249,6 +249,21 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResu
       }
     }
 
+    if (rules.minModuleRank !== undefined) {
+      for (const spec of trustedSpecs) {
+        if (spec.moduleRank !== undefined && spec.moduleRank < rules.minModuleRank) {
+          violations.push({
+            code: "MODULE_RANK_TOO_LOW",
+            severity: "violation",
+            message: `Algorithm "${spec.id}" has module rank ${spec.moduleRank}; policy "${policy.id}" requires module rank >= ${rules.minModuleRank}.`,
+            algorithm: spec.id,
+            family: spec.family,
+            assumptionClass: spec.assumptionClass,
+          });
+        }
+      }
+    }
+
     if (rules.allowedFamilies !== undefined) {
       const allowed = new Set(rules.allowedFamilies);
       for (const spec of specs) {
