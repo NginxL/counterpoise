@@ -1,6 +1,6 @@
 import * as assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -220,7 +220,7 @@ describe("CLI: --policy-file, policy-export and hardening", () => {
       assert.equal(pub.privateKeys, undefined);
       assert.equal(pub.publicKeys.length, 1);
       if (process.platform !== "win32") {
-        const mode = execFileSync("stat", ["-c", "%a", keysPath], { encoding: "utf8" }).trim();
+        const mode = (statSync(keysPath).mode & 0o777).toString(8);
         assert.equal(mode, "600");
       }
 
