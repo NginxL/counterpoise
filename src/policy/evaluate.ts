@@ -42,6 +42,26 @@ export function rulesForStage(
   return stage === "open" ? (policy.decryption ?? policy.encryption) : policy.encryption;
 }
 
+/**
+ * True when the rule set for this operation and stage distrusts the algorithm's family or
+ * assumption class. Distrusted algorithms are still checked when they can be, but count
+ * toward no rule.
+ */
+export function isAlgorithmDistrusted(
+  policy: CryptoPolicy,
+  operation: AlgorithmKind,
+  stage: LifecycleStage | undefined,
+  alg: AlgorithmId,
+): boolean {
+  const rules = rulesForStage(policy, operation, stage);
+  if (!rules) return false;
+  const spec = getAlgorithm(alg);
+  return (
+    (rules.distrustedFamilies ?? []).includes(spec.family) ||
+    (rules.distrustedAssumptionClasses ?? []).includes(spec.assumptionClass)
+  );
+}
+
 function resolveNowMs(now: Date | string | undefined): number {
   if (now === undefined) return Date.now();
   const ms = now instanceof Date ? now.getTime() : Date.parse(now);
@@ -238,6 +258,21 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResu
       });
     }
 
+    if (rules.requireAllCnsa2) {
+      for (const spec of trustedSpecs) {
+        if (!spec.cnsa2Approved) {
+          violations.push({
+            code: "NON_CNSA2_PRESENT",
+            severity: "violation",
+            message: `Policy "${policy.id}" requires every algorithm to be CNSA 2.0 approved, but "${spec.id}" is not.`,
+            algorithm: spec.id,
+            family: spec.family,
+            assumptionClass: spec.assumptionClass,
+          });
+        }
+      }
+    }
+
     if (rules.minNistSecurityLevel !== undefined && trustedSpecs.length > 0) {
       const maxLevel = Math.max(...trustedSpecs.map((s) => s.nistSecurityLevel));
       if (maxLevel < rules.minNistSecurityLevel) {
@@ -357,7 +392,13 @@ export function evaluatePolicy(input: EvaluatePolicyInput): PolicyEvaluationResu
 
   const compliant = violations.length === 0;
   const hasNonOverridable = violations.some((v) => NON_OVERRIDABLE_FINDINGS.includes(v.code));
-  const allowed = compliant || (policy.mode === "audit" && !hasNonOverridable);
+  // Audit mode relaxes rules only when ACCEPTING existing artifacts (verify / open), so a
+  // stricter policy can be measured before it is enforced. Creating artifacts (sign / seal,
+  // or an unknown stage, which uses creation rules) is always enforced: audit mode never
+  // produces a new non-compliant signature or envelope.
+  const acceptStage = lifecycleStage === "verify" || lifecycleStage === "open";
+  const allowed =
+    compliant || (policy.mode === "audit" && acceptStage && !hasNonOverridable);
   const hasCryptoUpgradeSignal =
     !compliant ||
     warnings.some(

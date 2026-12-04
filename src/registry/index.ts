@@ -43,8 +43,8 @@ export const ALGORITHM_FAMILIES = Object.freeze([
 export type AlgorithmFamily = (typeof ALGORITHM_FAMILIES)[number];
 
 /**
- * Informative algebraic-surface classification inspired by Schneier's
- * "math-to-muddle ratio" framing.
+ * Informative classification of how much algebraic structure an assumption exposes
+ * (rich algebraic structure, structured lattices, or minimal hash assumptions).
  */
 export type MathToMuddleTier =
   | "high-algebraic"

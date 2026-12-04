@@ -49,13 +49,15 @@ quantum adversary (`QUANTUM_BROKEN_ASSUMPTION_CLASSES`).
 
 - `minNistSecurityLevel` is met by the **strongest** trusted primitive, so adding an orthogonal
   hedge (`SLH-DSA-128s`, category 1, next to `ML-DSA-87`, category 5) never lowers the result.
-- `requireCnsa2` asks for at least one CNSA 2.0 algorithm (`ML-KEM-1024`, `ML-DSA-87`).
+- `requireCnsa2` asks for at least one CNSA 2.0 algorithm (`ML-KEM-1024`, `ML-DSA-87`), and
+  `requireAllCnsa2` for every trusted algorithm to be one.
 - `minModuleRank` applies to **every** trusted module-lattice algorithm on its own.
 
 Module rank is ML-KEM's `k` (2, 3, 4 for 512, 768, 1024) and ML-DSA's `min(k, l)` for its `k × l`
-matrix (4, 5, 7 for 44, 65, 87). The quantum module-lattice algorithm in Anthropic's 30 November
-2026 papers has a cost that grows exponentially in a polynomial of the rank, so rank is the margin
-to watch if that line of work improves. Unlike the NIST category, a strong partner from another
+matrix (4, 5, 7 for 44, 65, 87). A rank floor is a conservative knob, not a mitigation of any known
+attack: the quantum algorithm in Anthropic's 30 November 2026 papers targets the ring structure (the
+CIRG assessment notes its speedup grows with ring degree, which ML-KEM and ML-DSA fix at 256), and
+higher-rank parameter sets simply carry more margin in general. Unlike the NIST category, a strong partner from another
 class does not raise a weak lattice component's rank, which is why the rule is checked per
 algorithm. Rank is metadata for policy, not a security estimate.
 

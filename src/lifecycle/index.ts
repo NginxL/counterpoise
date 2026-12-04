@@ -207,7 +207,8 @@ export interface RewrapOptions {
   readonly newGrants?: readonly GrantSpec[];
   readonly newGrantId?: string;
   readonly preserveExistingGrants?: boolean;
-  readonly expectedContext?: string;
+  /** The context the existing artifact must carry (required; see VerifyOptions). */
+  readonly expectedContext: string;
   readonly provider?: CryptoProvider;
 }
 
@@ -225,9 +226,7 @@ export async function rewrap(
   const { dek } = await unwrapEnvelopeDek(envelope, {
     resolveKey: options.resolveKey,
     policy: options.readPolicy,
-    ...(options.expectedContext !== undefined
-      ? { expectedContext: options.expectedContext }
-      : {}),
+    expectedContext: options.expectedContext,
     provider,
   });
 
@@ -268,7 +267,8 @@ export interface ResealOptions {
   readonly newRecipients?: readonly PublicKeyRecord<KemAlgorithmId>[];
   readonly newGrants?: readonly GrantSpec[];
   readonly newGrantId?: string;
-  readonly expectedContext?: string;
+  /** The context the existing artifact must carry (required; see VerifyOptions). */
+  readonly expectedContext: string;
   readonly provider?: CryptoProvider;
 }
 
@@ -286,9 +286,7 @@ export async function reseal(
   const opened = await open(envelope, {
     resolveKey: options.resolveKey,
     policy: options.readPolicy,
-    ...(options.expectedContext !== undefined
-      ? { expectedContext: options.expectedContext }
-      : {}),
+    expectedContext: options.expectedContext,
     provider,
   });
 
@@ -307,7 +305,8 @@ export interface ResignOptions {
   readonly readPolicy: CryptoPolicy;
   readonly targetPolicy: CryptoPolicy;
   readonly newSigners: readonly PrivateKeyRecord<SigAlgorithmId>[];
-  readonly expectedContext?: string;
+  /** The context the existing artifact must carry (required; see VerifyOptions). */
+  readonly expectedContext: string;
   readonly provider?: CryptoProvider;
 }
 
@@ -325,9 +324,7 @@ export async function resign(
   const verified = await verify(payload, bundle, {
     resolveKey: options.resolveKey,
     policy: options.readPolicy,
-    ...(options.expectedContext !== undefined
-      ? { expectedContext: options.expectedContext }
-      : {}),
+    expectedContext: options.expectedContext,
     provider,
   });
 
@@ -359,9 +356,7 @@ export async function resignRoot(
   const verified = await verifyRoot(rootBundle, {
     resolveKey: options.resolveKey,
     policy: options.readPolicy,
-    ...(options.expectedContext !== undefined
-      ? { expectedContext: options.expectedContext }
-      : {}),
+    expectedContext: options.expectedContext,
     provider,
   });
 

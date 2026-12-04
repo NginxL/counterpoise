@@ -21,7 +21,7 @@ A `cp.sig.v1` bundle holds one signature per key over a SHA3-256 digest of the p
 }
 ```
 
-Entries are sorted by `(alg, keyId)` with no duplicates. Verifiers reject anything out of order.
+Entries are sorted by `(alg, keyId)`, comparing UTF-8 bytes, with no duplicates. Verifiers reject anything out of order.
 
 ## What each signer signs
 
@@ -83,11 +83,14 @@ const result = await verify(payload, bundle, {
 | `policy` | The full `PolicyEvaluationResult` |
 
 `verify()` does not throw for a bad signature; it returns `ok: false`. A key the resolver does not
-know fails that signature, and so the bundle.
+know fails that signature, and so the bundle, with one exception: if the verifier's policy
+distrusts that signer's algorithm, the entry is marked `skipped` and counts toward nothing. That
+lets you delete keys you no longer trust without rejecting bundles that were co-signed by keys you
+do trust.
 
 ## Re-signing
 
-`resign(payload, bundle, { resolveKey, readPolicy, targetPolicy, newSigners })` verifies an
+`resign(payload, bundle, { resolveKey, readPolicy, targetPolicy, newSigners, expectedContext })` verifies an
 existing bundle under `readPolicy` and signs the payload again under `targetPolicy`, keeping the
 same context. Use it when `needsUpgrade()` returns `resign`. Re-signing proves the new signers
 vouch for the payload now; it cannot cure a signature that was already forged under a broken key,
@@ -98,4 +101,4 @@ so read the old bundle from storage you trust.
 Post-quantum signatures are kilobytes. `ML-DSA-87` adds about 4.6 KB and `SLH-DSA` 7.8 to 49 KB per
 signature. For many artifacts, use [batch signing](/counterpoise/concepts/batch-signing/). For
 tight transports such as HTTP headers, set `maxArtifactBytes` so the policy reports
-`ARTIFACT_EXCEEDS_SIZE_BUDGET` in audit mode before rollout.
+`ARTIFACT_EXCEEDS_SIZE_BUDGET`. The budget is advisory: it warns, and never blocks.

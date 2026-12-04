@@ -1,10 +1,10 @@
 ---
 title: Responding to an advisory
-description: The four-phase drill from a classical baseline through the December 2026 transition to a hypothetical lattice emergency, changing only policy.
+description: The four-phase drill from a classical baseline through retiring 256-bit curves to a hypothetical lattice emergency, changing only policy.
 ---
 
 This guide follows one application through four phases. Its code never changes; only the policy
-does. It is the [`tuesday-advisory-drill.ts`](https://github.com/gregmking/counterpoise/blob/main/examples/tuesday-advisory-drill.ts)
+does. It is the [`advisory-drill.ts`](https://github.com/gregmking/counterpoise/blob/main/examples/advisory-drill.ts)
 example, which you can run with `npm run demo` in the repository. Output below is from that run.
 
 The application signs webhooks and seals customer records:
@@ -26,11 +26,13 @@ Sealed record:  [ 'x25519' ] (599 B)
 
 ## Phase 2: the advisory lands
 
-On 2 December 2026 the NSA advisory leaves `P-256`, `X25519` and `Ed25519` off its approved lists.
-The operator switches configuration to `nsa-dec2026-transition`, with an audit hook for telemetry:
+An advisory puts 256-bit curves in doubt. The December 2026 NSA advisory, for example, told
+national security system owners to inventory algorithms outside CNSA 1.0/2.0 (P-256 has been
+outside CNSA since 2015; the advisory adds urgency and names EdDSA). The operator switches
+configuration to `ecc256-sunset`, with an audit hook for telemetry:
 
 ```ts
-const policy = createPolicy({ extends: 'nsa-dec2026-transition', onAuditEvent: (e) => log(e) });
+const policy = createPolicy({ extends: 'ecc256-sunset', onAuditEvent: (e) => log(e) });
 ```
 
 Each kind of artifact is treated according to its risk:
@@ -44,8 +46,9 @@ NEW X25519 + ML-KEM-768 hybrid seal       -> allowed: [ 'ml-kem-768', 'x25519' ]
 
 - **Existing classical signatures are distrusted.** If 256-bit curves are weakened, a forged
   signature looks exactly like an old one, and its `createdAt` proves nothing.
-- **Existing classical envelopes still open**, with a `DEPRECATED_FAMILY` warning and a `reseal`
-  recommendation, so data stays readable while it is migrated.
+- **Existing classical envelopes still open**, with a `DEPRECATED_FAMILY` warning and an upgrade
+  recommendation (`reseal` for classical-only grants, `rewrap` for hybrids), so data stays readable
+  while it is migrated.
 - **New classical-only envelopes are refused**, because they would create new
   harvest-now-decrypt-later exposure. Hybrids with a post-quantum KEM are allowed.
 
@@ -53,8 +56,9 @@ The audit hook received `DISTRUSTED_ALGORITHM` and `DEPRECATED_FAMILY` warnings,
 measure what is left to migrate.
 
 :::note
-`nsa-dec2026-transition` is one interpretation of the advisory. The advisory does not label any
-curve "deprecated". Adjust the preset with `createPolicy()` if your reading differs; for example,
+`ecc256-sunset` is one possible response to the advisory, not an official profile. The advisory
+does not label any curve "deprecated", and the reading that 256-bit curves may be weakened
+classically is unconfirmed. Adjust the preset with `createPolicy()` if your reading differs; for example,
 override `verification` with `deprecatedFamilies` for warn-only legacy verification during a
 rollout.
 :::

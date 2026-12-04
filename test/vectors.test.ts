@@ -77,7 +77,7 @@ const merkleVectors: MerkleConformanceVectors = JSON.parse(
   readFileSync(new URL("../vectors/cp-v1-merkle-conformance.json", import.meta.url), "utf8"),
 ) as MerkleConformanceVectors;
 
-describe("cp.v1 language-agnostic conformance vectors", () => {
+describe("cp.v1 reference conformance vectors (positive)", () => {
   it("reproduces exact binary transcript, payload AAD, and KEM combiner Info bytes", () => {
     const provider = defaultCryptoProvider();
     const digest = provider.sha3_256(toBytes(vectors.transcripts.sigPayloadUtf8));
@@ -130,7 +130,7 @@ describe("cp.v1 language-agnostic conformance vectors", () => {
     assert.equal(opened.policy.compliant, true);
   });
 
-  it("reproduces exact RFC 6962 Merkle hashes, treeSize-bound T_sig, and verifies all 5 static proofs", async () => {
+  it("reproduces exact RFC 6962-style Merkle hashes, treeSize-bound T_sig, and verifies all 5 static proofs", async () => {
     const provider = defaultCryptoProvider();
     const tree = buildMerkleTree(
       merkleVectors.items.map((i) => ({ itemId: i.itemId, payload: i.payloadUtf8 })),

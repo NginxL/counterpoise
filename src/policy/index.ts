@@ -1,4 +1,9 @@
-export { evaluatePolicy, rulesForStage, type EvaluatePolicyInput } from "./evaluate.js";
+export {
+  evaluatePolicy,
+  isAlgorithmDistrusted,
+  rulesForStage,
+  type EvaluatePolicyInput,
+} from "./evaluate.js";
 export {
   CounterpoisePolicyDocumentError,
   POLICY_DOCUMENT_VERSION,

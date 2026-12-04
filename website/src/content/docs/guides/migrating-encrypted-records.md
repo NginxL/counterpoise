@@ -32,7 +32,7 @@ async function readRecord(id: string) {
 ```
 
 - `readPolicy` must still open old records; typically your current policy with permissive
-  `decryption` rules (as in `nsa-dec2026-transition`).
+  `decryption` rules (as in `ecc256-sunset`).
 - `targetPolicy` is where records should end up; new grants must satisfy its `encryption` rules.
 - Write back with a compare-and-swap, so two concurrent readers don't both upgrade.
 
@@ -63,7 +63,8 @@ Lazy migration leaves records nobody reads. To finish:
 ## Things to know
 
 - Reseal everything that was ever protected by a classical-only grant, even if it has since been
-  rewrapped. A rewrap over a harvested data key protects nothing that was captured.
+  rewrapped, so future versions stop sharing a data key with that grant. Nothing you do now
+  protects copies an adversary already captured.
 - `reseal()` and `rewrap()` produce plain `seal()`-style envelopes. An envelope made with
   `sealAuthenticated()` stops authenticating its sender once anyone but the sender changes its
   grants; see [Authenticated messages](/counterpoise/guides/authenticated-messages/).

@@ -32,7 +32,7 @@ import {
   type MerkleRootBundle,
 } from "../dist/index.js";
 
-describe("RFC 6962 binary-split SHA3-256 Merkle trees", () => {
+describe("RFC 6962-style binary-split SHA3-256 Merkle trees", () => {
   it("produces valid inclusion proofs across balanced, unbalanced, and single-item tree sizes (I-9)", () => {
     const sizes = [1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 100];
     for (const n of sizes) {
@@ -128,7 +128,7 @@ describe("RFC 6962 binary-split SHA3-256 Merkle trees", () => {
       rootDigest: encodeBase64Url(tree.root),
       auditPath: [],
     };
-    const res = verifyMerkleProof(internalPreimage, fakeSingleProof, tree.root, 2);
+    const res = verifyMerkleProof(internalPreimage, fakeSingleProof, tree.root, 2, { expectedItemId: fakeSingleProof.itemId });
     assert.equal(res.ok, false);
   });
 });
@@ -255,7 +255,7 @@ describe("Merkle-amortized multi-family batch signing (mode: merkle-inclusion)",
       ...origProof,
       auditPath: [encodeBase64Url(badSibling), ...origProof.auditPath.slice(1)],
     };
-    const pathRes = await verifyInclusion("artifact-binary-contents-3", tamperedPath, batch.rootBundle, {
+    const pathRes = await verifyInclusion("artifact-binary-contents-3", tamperedPath, batch.rootBundle, { expectedItemId: tamperedPath.itemId,
       resolveKey: ring,
       policy,
       expectedContext: "release.v2",
@@ -307,7 +307,7 @@ describe("Merkle-amortized multi-family batch signing (mode: merkle-inclusion)",
     });
 
     assert.equal(
-      needsUpgrade(batch.rootBundle, POLICY_PRESETS["nsa-dec2026-transition"]).upgrade,
+      needsUpgrade(batch.rootBundle, POLICY_PRESETS["ecc256-sunset"]).upgrade,
       true,
     );
 

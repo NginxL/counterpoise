@@ -21,7 +21,7 @@
       "description": "audit reports violations without blocking, except revoked or not-yet-valid keys, which always block."
     },
     "extends": {
-      "enum": ["legacy-2025", "nsa-dec2026-transition", "cnsa-2.0", "multi-family-hedged", "hash-only-emergency"],
+      "enum": ["legacy-2025", "ecc256-sunset", "cnsa-2.0", "multi-family-hedged", "hash-only-emergency"],
       "description": "Built-in preset to inherit; each rule set in this document is merged over that preset's rule set for the same stage, key by key. Without extends, each stage is taken exactly as written."
     },
     "signing": { "$ref": "#/$defs/ruleSet", "description": "Applied when creating signatures (sign, signBatch, resign, resignRoot)." },
@@ -64,7 +64,8 @@
         "minModuleRank": { "$ref": "#/$defs/count", "description": "Minimum module rank of every trusted module-lattice algorithm (ML-KEM k = 2/3/4; ML-DSA min(k,l) = 4/5/7)." },
         "requireQuantumResistant": { "type": "boolean" },
         "requireAllQuantumResistant": { "type": "boolean" },
-        "requireCnsa2": { "type": "boolean" },
+        "requireCnsa2": { "type": "boolean", "description": "At least one trusted algorithm is CNSA 2.0 approved." },
+        "requireAllCnsa2": { "type": "boolean", "description": "Every trusted algorithm is CNSA 2.0 approved." },
         "minNistSecurityLevel": { "enum": [1, 2, 3, 5] },
         "allowedFamilies": { "$ref": "#/$defs/familyList" },
         "disallowedFamilies": { "$ref": "#/$defs/familyList" },
@@ -73,7 +74,7 @@
         "distrustedAssumptionClasses": { "$ref": "#/$defs/classList" },
         "requiredAssumptionClasses": { "$ref": "#/$defs/classList" },
         "disallowedAssumptionClasses": { "$ref": "#/$defs/classList" },
-        "maxArtifactBytes": { "type": "integer", "minimum": 1 }
+        "maxArtifactBytes": { "type": "integer", "minimum": 1, "description": "Advisory size budget: exceeding it emits a warning, never a violation." }
       }
     }
   }

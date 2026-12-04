@@ -29,7 +29,7 @@ payload or batch ──► canonical bytes ──► node:crypto (OpenSSL 3.5+) 
 3. **Multi-signatures that resist stripping (`cp.sig.v1`).** Each signer signs a transcript that
    includes the complete sorted list of signers. Removing any signature invalidates the others. See
    [Signatures](/counterpoise/concepts/signatures/).
-4. **Merkle batches (`cp.proof.v1`).** Many items are hashed into an RFC 6962 Merkle tree and
+4. **Merkle batches (`cp.proof.v1`).** Many items are hashed into an RFC 6962-style Merkle tree and
    signed once at the root; each item gets a short inclusion proof. See
    [Batch signing](/counterpoise/concepts/batch-signing/).
 5. **Hybrid envelopes (`cp.env.v1`).** A random data key encrypts the payload with `AES-256-GCM`.

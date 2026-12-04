@@ -59,10 +59,10 @@ describe("policy evaluation engine", () => {
     assert.equal(res.recommendedAction, "none");
   });
 
-  it("deprecates ecc-256 in nsa-dec2026-transition and recommends reseal for classical KEM", () => {
+  it("deprecates ecc-256 in ecc256-sunset and recommends reseal for classical KEM", () => {
     const events: CounterpoiseAuditEvent[] = [];
     const policy = createPolicy({
-      extends: "nsa-dec2026-transition",
+      extends: "ecc256-sunset",
       onAuditEvent: (evt) => events.push(evt),
     });
 
@@ -91,21 +91,43 @@ describe("policy evaluation engine", () => {
     assert.equal(hybridRes.recommendedAction, "rewrap");
   });
 
-  it("allows non-compliant artifacts in audit mode while still reporting violations", () => {
+  it("accepts non-compliant existing artifacts in audit mode while still reporting violations", () => {
     const auditCnsa = createPolicy({
       extends: "cnsa-2.0",
       mode: "audit",
     });
     const res = evaluatePolicy({
       operation: "sig",
-      algorithms: ["ed25519"],
+      algorithms: ["ecdsa-p384"],
       policy: auditCnsa,
+      lifecycleStage: "verify",
     });
     assert.equal(res.compliant, false);
     assert.equal(res.allowed, true);
     assert.equal(res.needsUpgrade, true);
     assert.equal(res.recommendedAction, "resign");
     assert.ok(res.violations.length > 0);
+  });
+
+  it("never allows creating a non-compliant artifact in audit mode", () => {
+    const auditCnsa = createPolicy({ extends: "cnsa-2.0", mode: "audit" });
+    for (const lifecycleStage of ["sign", undefined] as const) {
+      const res = evaluatePolicy({
+        operation: "sig",
+        algorithms: ["ecdsa-p384"],
+        policy: auditCnsa,
+        ...(lifecycleStage !== undefined ? { lifecycleStage } : {}),
+      });
+      assert.equal(res.compliant, false);
+      assert.equal(res.allowed, false);
+    }
+    const seal = evaluatePolicy({
+      operation: "kem",
+      algorithms: ["x25519"],
+      policy: auditCnsa,
+      lifecycleStage: "seal",
+    });
+    assert.equal(seal.allowed, false);
   });
 
   it("emits size-budget warnings when maxArtifactBytes is exceeded", () => {

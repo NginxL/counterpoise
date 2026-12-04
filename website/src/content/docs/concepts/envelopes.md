@@ -70,18 +70,20 @@ result carries `plaintext`, `matchedGrantId`, `context` and the policy evaluatio
 ## Rewrap is not reseal
 
 Stored envelopes eventually need new grants: a key rotates, a recipient is added, or a KEM falls
-out of favor. There are two operations, and choosing wrong can leave data exposed:
+out of favor. There are two operations:
 
 | | `rewrap()` | `reseal()` |
 | :--- | :--- | :--- |
 | New DEK | No | Yes |
 | Re-encrypts the payload | No | Yes |
 | Cost | Small: only grants change | Full decrypt and encrypt |
-| Use when | Rotating keys, adding recipients or a PQ grant, and the old grants were never exposed | Retiring a KEM that may have been harvested or weakened |
+| Use when | A trusted quantum-resistant component already protects the DEK: rotating keys, adding recipients, dropping a classical grant | No trusted quantum-resistant component protected the DEK (a classical-only grant) |
 
-If an adversary recorded an envelope protected only by `X25519` and later breaks it, they recover
-the DEK. Rewrapping the **same** DEK under `ML-KEM-1024` protects nothing they already captured.
-`reseal()` generates a fresh DEK and nonce, so the new copy no longer depends on the old KEM.
+Neither operation protects a copy an adversary already recorded. If they stored an envelope
+protected only by `X25519` and later break it, they recover the DEK and the plaintext, whatever you
+do afterwards. What the two operations change is what *future* copies depend on: `rewrap()` keeps
+the DEK, so new copies still share a key with the old classical grant; `reseal()` re-encrypts under
+a fresh DEK and nonce, so later versions of the record share nothing with it.
 
 `needsUpgrade(envelope, policy)` picks for you: `rewrap` if a trusted quantum-resistant component
 still protects the grant, `reseal` if none does. See

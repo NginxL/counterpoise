@@ -18,10 +18,10 @@ Most post-quantum migrations are planned as a one-time swap: replace RSA and ell
   quantum algorithm against structured module lattices, the foundation of `ML-KEM` and `ML-DSA`.
   It poses no practical threat at NIST parameters, but it showed that an assumption's safety
   margin can shrink faster than software release cycles.
-- On **2 December 2026**, the NSA told national security system owners to move to post-quantum
-  cryptography immediately and to inventory every algorithm outside CNSA 1.0/2.0. Among elliptic
-  curves, only `P-384` and `P-521` are on those lists, which leaves out `P-256`, `X25519` and
-  `Ed25519`.
+- In **early December 2026**, an NSA advisory told national security system owners to push toward
+  post-quantum cryptography and to inventory algorithms outside CNSA 1.0/2.0, naming EdDSA and
+  pairing-based cryptography explicitly. P-256 has been outside CNSA since 2015; what changed is the
+  urgency. A joint ONCD/NSA/CISA statement says there is no "immediate and widespread threat".
 
 When assumptions have a lifecycle, the useful question is no longer "which algorithm?" but "what
 happens to my existing signatures and ciphertexts when one assumption is in doubt?". counterpoise
@@ -59,13 +59,17 @@ standard today:
 | Need | Use |
 | :--- | :--- |
 | A mature multi-language encryption SDK with KMS integrations | Google Tink |
-| JWTs, OIDC, JWS/JWE across browsers and gateways | JOSE / COSE (RFC 9964) |
-| X.509 or CMS hybrids, or a formally analyzed fixed hybrid KEM | IETF LAMPS Composite (RFC 10082), X-Wing, HPKE |
+| JWTs, OIDC, JWS/JWE across browsers and gateways | JOSE / COSE (ML-DSA in JOSE/COSE is RFC 9964) |
+| X.509 or CMS hybrids, or a formally analyzed fixed hybrid KEM | LAMPS composite signatures (RFC 10073 for X.509, RFC 10082 for CMS), X-Wing, HPKE |
 | File encryption | age |
 | Public software-signing transparency | Sigstore |
 
 counterpoise fits evaluation, CI policy gates, internal artifacts and reference architectures, and
-teams who want to see how policy-driven agility behaves before standards catch up. The
+teams who want to see how policy-driven assumption diversity behaves before standards catch up.
+
+It is not JWT-style `alg` agility: the sender never chooses what the verifier accepts. The
+verifier's local policy always decides, the wire formats are versioned rather than extensible, and
+every signer commits to the whole signer set, so a signature cannot be dropped to downgrade. The
 [prior-art section of SPEC.md](https://github.com/gregmking/counterpoise/blob/main/SPEC.md#10-prior-art--when-to-use-something-else)
 compares each option in detail.
 

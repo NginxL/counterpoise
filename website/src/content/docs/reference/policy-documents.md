@@ -46,7 +46,7 @@ also published in the package as `counterpoise/schema/cp-policy-v1.schema.json`.
 | Field | Type |
 | :--- | :--- |
 | `minDistinctAssumptionClasses`, `minDistinctQuantumResistantClasses`, `minModuleRank` | integer 0–64 |
-| `requireQuantumResistant`, `requireAllQuantumResistant`, `requireCnsa2` | boolean |
+| `requireQuantumResistant`, `requireAllQuantumResistant`, `requireCnsa2`, `requireAllCnsa2` | boolean |
 | `minNistSecurityLevel` | 1, 2, 3 or 5 |
 | `allowedFamilies`, `disallowedFamilies`, `deprecatedFamilies`, `distrustedFamilies` | array of families, no duplicates |
 | `requiredAssumptionClasses`, `disallowedAssumptionClasses`, `distrustedAssumptionClasses` | array of classes, no duplicates |

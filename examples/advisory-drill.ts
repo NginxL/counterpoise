@@ -1,13 +1,13 @@
 /**
- * "The Tuesday Advisory Drill"
+ * Advisory drill
  *
  * Demonstrates Counterpoise's policy-driven lifecycle across four realistic phases:
  *   Phase 1 (2025):          App signs tokens (Ed25519) and seals records (X25519) under legacy-2025.
- *   Phase 2 (Dec 2, 2026):   NSA advisory lands -> operator flips config to nsa-dec2026-transition.
+ *   Phase 2 (Advisory):      An advisory against 256-bit curves lands -> operator flips config to ecc256-sunset.
  *                            Zero code changes. Legacy envelopes still open (flagged for reseal);
  *                            classical-only Ed25519 signatures are distrusted on verify, because a
  *                            forged one would look identical; new classical-only seals are blocked
- *                            while RFC 10024-style X25519 + ML-KEM-768 hybrids are still allowed.
+ *                            while X25519 + ML-KEM-768 hybrids are still allowed.
  *   Phase 3 (Lazy Upgrade):  The publisher re-reads its own records from trusted storage, resigns
  *                            (ML-DSA-87 + SLH-DSA-128s) and reseals (ECDH-P384 + ML-KEM-1024), then
  *                            policy tightens to multi-family-hedged.
@@ -60,10 +60,10 @@ const legacyEnv = await seal(customerRecord, {
 console.log("Signed webhook:", inspect(legacySig).algorithms, `(${inspect(legacySig).serializedBytes} B)`);
 console.log("Sealed record: ", inspect(legacyEnv).algorithms, `(${inspect(legacyEnv).serializedBytes} B)`);
 
-console.log("\n=== PHASE 2: Dec 2, 2026 NSA Advisory Drops (nsa-dec2026-transition) ===");
+console.log("\n=== PHASE 2: Advisory against 256-bit curves (ecc256-sunset) ===");
 const auditLog: CounterpoiseAuditEvent[] = [];
 const transitionPolicy = createPolicy({
-  extends: "nsa-dec2026-transition",
+  extends: "ecc256-sunset",
   onAuditEvent: (evt) => auditLog.push(evt),
 });
 

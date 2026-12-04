@@ -6,6 +6,11 @@ import type {
   NistSecurityLevel,
 } from "../registry/index.js";
 
+/**
+ * "enforce" blocks on any violation. "audit" reports violations without blocking when
+ * verifying or opening existing artifacts (except NON_OVERRIDABLE_FINDINGS); creating new
+ * signatures and envelopes is enforced in both modes.
+ */
 export type PolicyMode = "enforce" | "audit";
 export type LifecycleStage = "sign" | "verify" | "seal" | "open";
 
@@ -15,6 +20,7 @@ export type PolicyFindingCode =
   | "MISSING_QUANTUM_RESISTANCE"
   | "NON_QUANTUM_RESISTANT_PRESENT"
   | "MISSING_CNSA2"
+  | "NON_CNSA2_PRESENT"
   | "INSUFFICIENT_NIST_LEVEL"
   | "DISALLOWED_FAMILY"
   | "FAMILY_NOT_ALLOWED"
@@ -33,10 +39,14 @@ export type PolicyFindingCode =
 /**
  * Findings that block an operation even when the policy runs in "audit" mode.
  * A revoked or not-yet-valid key is a key-custody decision, not a migration signal.
+ * NO_TRUSTED_ALGORITHM means every algorithm present is distrusted: the policy author
+ * has said none of them can be relied on, so audit mode must not accept the artifact
+ * on their strength alone.
  */
 export const NON_OVERRIDABLE_FINDINGS: readonly PolicyFindingCode[] = Object.freeze([
   "KEY_REVOKED",
   "KEY_NOT_YET_VALID",
+  "NO_TRUSTED_ALGORITHM",
 ]);
 
 export interface PolicyFinding {
@@ -77,6 +87,11 @@ export interface PolicyRuleSet {
   /** At least one primitive must be CNSA 2.0 approved (e.g., ML-KEM-1024, ML-DSA-87). */
   readonly requireCnsa2?: boolean;
   /**
+   * Every trusted primitive must be CNSA 2.0 approved, so a CNSA algorithm cannot carry a
+   * non-CNSA partner (for example ML-DSA-87 + SLH-DSA-128s, or ML-KEM-1024 + ML-KEM-512).
+   */
+  readonly requireAllCnsa2?: boolean;
+  /**
    * Minimum NIST security category achieved by at least one primitive in the set.
    * Evaluated against the strongest primitive so adding an orthogonal hedge
    * (e.g., SLH-DSA-128s alongside ML-DSA-87) never lowers effective security.
@@ -85,8 +100,8 @@ export interface PolicyRuleSet {
   /**
    * Minimum module rank for every TRUSTED module-lattice algorithm present (ML-KEM k = 2/3/4;
    * ML-DSA min(k, l) = 4/5/7). Unlike minNistSecurityLevel this applies to each lattice
-   * component, not just the strongest primitive. The Nov 2026 quantum module-lattice algorithm
-   * is exponential in a polynomial of the rank, so rank is the margin to watch if it improves.
+   * component, not just the strongest primitive. It is a conservative knob rather than a direct
+   * mitigation of any known attack: higher-rank parameter sets carry more margin in general.
    */
   readonly minModuleRank?: number;
   readonly allowedFamilies?: readonly AlgorithmFamily[];
@@ -113,7 +128,10 @@ export interface PolicyRuleSet {
   readonly requiredAssumptionClasses?: readonly AssumptionClass[];
   /** Assumption classes that reject the artifact outright if present at all. */
   readonly disallowedAssumptionClasses?: readonly AssumptionClass[];
-  /** Optional serialized artifact size budget in bytes (e.g., 8192 for HTTP headers). */
+  /**
+   * Advisory serialized artifact size budget in bytes (e.g., 8192 for HTTP headers).
+   * Exceeding it emits an ARTIFACT_EXCEEDS_SIZE_BUDGET warning; it never blocks.
+   */
   readonly maxArtifactBytes?: number;
 }
 
@@ -177,8 +195,11 @@ export interface PolicyEvaluationResult {
   /** True iff there are zero hard policy violations. */
   readonly compliant: boolean;
   /**
-   * True iff compliant, OR policy.mode === "audit" and no NON_OVERRIDABLE_FINDINGS
-   * (revoked / not-yet-valid keys) are present.
+   * True iff compliant, OR policy.mode === "audit", the stage is verify or open, and no
+   * NON_OVERRIDABLE_FINDINGS (revoked / not-yet-valid keys, or nothing trusted) are present.
+   * Creation (sign / seal) is always enforced. When accepting under audit mode an artifact
+   * can be allowed while `compliant` is false: check `compliant` to see whether the rules
+   * were actually met.
    */
   readonly allowed: boolean;
   /** True iff the artifact violates the policy OR uses any deprecated family or expired key. */

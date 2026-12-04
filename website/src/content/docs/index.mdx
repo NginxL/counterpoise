@@ -36,8 +36,8 @@ cryptographic math.
     `ML-DSA + SLH-DSA` bundle keeps verifying on its `SLH-DSA` leg the moment the policy changes.
   </Card>
   <Card title="Batch signing" icon="rocket">
-    One `ML-DSA-87 + SLH-DSA` signature over an RFC 6962 Merkle root covers a whole release, with
-    proofs of a few hundred bytes per file. 1,000 files sign in about 0.6 s.
+    One `ML-DSA-87 + SLH-DSA` signature over an RFC 6962-style Merkle root covers a whole release,
+    with self-contained proofs of a few hundred bytes per file.
   </Card>
   <Card title="Migration you can see" icon="information">
     Every check returns structured findings and a recommended action (`resign`, `rewrap` or
@@ -45,7 +45,7 @@ cryptographic math.
   </Card>
 </CardGrid>
 
-Each invariant has adversarial tests and language-agnostic conformance vectors. See
-[Guarantees and verification](/counterpoise/concepts/guarantees/). counterpoise is an **unaudited
+Each design property has adversarial tests, plus positive and reject reference vectors. See
+[Design properties and verification](/counterpoise/concepts/guarantees/). counterpoise is an **unaudited
 reference implementation**; read [Introduction](/counterpoise/introduction/#what-it-is-and-what-it-isnt)
 before using it for high-value secrets.

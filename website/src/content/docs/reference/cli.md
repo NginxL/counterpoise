@@ -77,17 +77,17 @@ artifact. Use it to inventory stored artifacts or plan a migration.
 ## verify
 
 ```bash
-counterpoise verify <payload-file> <bundle.json> --keys <public-keys.json> <policy> [--context <ctx>]
+counterpoise verify <payload-file> <bundle.json> --keys <public-keys.json> <policy> --context <ctx>
 ```
 
 Verifies a direct `cp.sig.v1` bundle over a file. `--keys` accepts a key file
-(`{ publicKeys: [...] }`) or a bare array. Prints the full verify result. Pass `--context` to
-require a context.
+(`{ publicKeys: [...] }`) or a bare array. Prints the full verify result. `--context` is
+required and must match the context the bundle was signed under.
 
 ## sign-batch
 
 ```bash
-counterpoise sign-batch <file-or-dir...> --keys <private-keys.json> <policy> --out-dir <dir> [--context <ctx>] [--split-proofs]
+counterpoise sign-batch <file-or-dir...> --keys <private-keys.json> <policy> --out-dir <dir> --context <ctx> [--split-proofs]
 ```
 
 Signs files with one Merkle root signature using every signing key in `--keys`.
@@ -103,7 +103,7 @@ Signs files with one Merkle root signature using every signing key in `--keys`.
 ## verify-batch
 
 ```bash
-counterpoise verify-batch <dir-or-file> --root <root.cp.sig.json> --proofs <proofs.cp.json> --keys <public-keys.json> <policy> [--item <itemId>] [--context <ctx>]
+counterpoise verify-batch <dir-or-file> --root <root.cp.sig.json> --proofs <proofs.cp.json> --keys <public-keys.json> <policy> --context <ctx> [--item <itemId>]
 ```
 
 Verifies the root signature under the policy, then the inclusion proofs.

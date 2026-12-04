@@ -50,6 +50,7 @@ export {
   policyToDocument,
   type PolicyDocument,
   evaluatePolicy,
+  isAlgorithmDistrusted,
   getPolicyPreset,
   type BuiltinPolicyPresetName,
   type CounterpoiseAuditEvent,
