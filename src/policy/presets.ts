@@ -2,7 +2,7 @@ import type { CryptoPolicy, PolicyMode, PolicyObserver, PolicyRuleSet } from "./
 
 export type BuiltinPolicyPresetName =
   | "legacy-2025"
-  | "nsa-dec2026-transition"
+  | "ecc256-sunset"
   | "cnsa-2.0"
   | "multi-family-hedged"
   | "hash-only-emergency";
@@ -27,10 +27,10 @@ export const POLICY_PRESETS: Readonly<Record<BuiltinPolicyPresetName, CryptoPoli
     },
   },
 
-  "nsa-dec2026-transition": {
-    id: "nsa-dec2026-transition@2026-12",
+  "ecc256-sunset": {
+    id: "ecc256-sunset@2026-12",
     description:
-      "Transition policy interpreting the Dec 2026 NSA advisory (which lists only P-384/P-521 among elliptic curves as CNSA-approved) and cryptographer readings that 256-bit curves may be weakened. New signatures and envelopes must include a quantum-resistant algorithm with module rank >= 3 (ML-KEM-512 is refused for new data); RFC 10024-style hybrids such as X25519 + ML-KEM-768 remain allowed with a deprecation warning. Existing ecc-256 signatures are distrusted on verify (they must be co-signed by a trusted algorithm), while existing ecc-256 envelopes still open with a reseal recommendation.",
+      "Transition policy for retiring 256-bit elliptic curves (P-256, X25519, Ed25519) as classical-only protection. One possible response to the December 2026 NSA post-quantum advisory, not an official profile. New signatures and envelopes must include a quantum-resistant algorithm with module rank >= 3 (ML-KEM-512 is refused for new data); hybrids such as X25519 + ML-KEM-768 (the RFC 10024 pairing, with the cp.v1 combiner) remain allowed with a deprecation warning. Existing ecc-256-only signatures are distrusted on verify (they must be co-signed by a trusted algorithm), while existing ecc-256 envelopes still open and are flagged for upgrade.",
     mode: "enforce",
     signing: {
       minDistinctAssumptionClasses: 1,
@@ -62,13 +62,14 @@ export const POLICY_PRESETS: Readonly<Record<BuiltinPolicyPresetName, CryptoPoli
   "cnsa-2.0": {
     id: "cnsa-2.0@2026-12",
     description:
-      "CNSA 2.0 algorithm alignment requiring quantum-resistant Level 5 CNSA 2.0 algorithms (ML-KEM-1024, ML-DSA-87) and disallowing classical elliptic curves. Covers algorithm selection only: cp.v1 transcripts and Merkle trees use SHA3-256, which is not a CNSA 2.0 hash.",
+      "CNSA 2.0 algorithm alignment: every algorithm must be a CNSA 2.0 algorithm (ML-KEM-1024, ML-DSA-87), so no non-CNSA partner such as SLH-DSA or ML-KEM-512 is admitted, and classical elliptic curves are disallowed. Covers algorithm selection only: cp.v1 transcripts and Merkle trees use SHA3-256, which is not a CNSA 2.0 hash, and CNSA 2.0 approves LMS/XMSS rather than SLH-DSA for hash-based signatures.",
     mode: "enforce",
     signing: {
       minDistinctAssumptionClasses: 1,
       requireQuantumResistant: true,
       requireAllQuantumResistant: true,
       requireCnsa2: true,
+      requireAllCnsa2: true,
       minNistSecurityLevel: 5,
       disallowedFamilies: ["ecc-256", "ecc-384"],
     },
@@ -77,6 +78,7 @@ export const POLICY_PRESETS: Readonly<Record<BuiltinPolicyPresetName, CryptoPoli
       requireQuantumResistant: true,
       requireAllQuantumResistant: true,
       requireCnsa2: true,
+      requireAllCnsa2: true,
       minNistSecurityLevel: 5,
       disallowedFamilies: ["ecc-256", "ecc-384"],
     },

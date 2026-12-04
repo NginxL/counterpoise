@@ -20,24 +20,27 @@ re-reading their own legacy artifacts from trusted storage before `resign()`.
 | signing, verification | 1 assumption class, NIST category ≥ 1 |
 | encryption, decryption | 1 assumption class, NIST category ≥ 1 |
 
-## nsa-dec2026-transition
+## ecc256-sunset
 
-`nsa-dec2026-transition@2026-12`. One interpretation of the 2 December 2026 NSA advisory, which
-lists only `P-384` and `P-521` among elliptic curves as CNSA-approved and accommodates RFC 10024
-hybrid key exchange, together with cryptographers' reading that 256-bit curves may be weakened. The
-advisory itself does not label any curve deprecated.
+`ecc256-sunset@2026-12` (named `nsa-dec2026-transition` before 0.5.0). Retires 256-bit elliptic
+curves as classical-only protection. It is one possible response to the December 2026 NSA
+advisory, which asks national security system owners to inventory algorithms outside CNSA 1.0/2.0
+and accommodates RFC 10024 hybrid key exchange; it is not an official profile. It also hedges
+against the unconfirmed reading that 256-bit curves may be weakened classically.
 
 | Stage | Rules | Effect |
 | :--- | :--- | :--- |
 | signing | quantum-resistant required, module rank ≥ 3, `ecc-256` deprecated | No new `Ed25519`-only signatures; `Ed25519 + ML-DSA` allowed with a warning |
 | verification | `ecc-256` distrusted | `Ed25519`- or `P-256`-only signatures fail; co-signed ones pass on the trusted leg |
 | encryption | quantum-resistant required, module rank ≥ 3, `ecc-256` deprecated | No new `X25519`-only or `ML-KEM-512` envelopes; `X25519 + ML-KEM-768` allowed with a warning |
-| decryption | `ecc-256` deprecated | Existing classical envelopes open and are flagged for `reseal` |
+| decryption | `ecc-256` deprecated | Existing classical envelopes open and are flagged for upgrade (`reseal` if classical-only, `rewrap` for hybrids) |
 
 ## cnsa-2.0
 
 `cnsa-2.0@2026-12`. CNSA 2.0 algorithm alignment for signing and encryption: every algorithm
-quantum-resistant, at least one CNSA 2.0 algorithm, NIST category 5, and no `ecc-256` or `ecc-384`.
+quantum-resistant, **every** algorithm CNSA 2.0 approved (`requireAllCnsa2`, so `ML-DSA-87 +
+SLH-DSA-128s` or `ML-KEM-1024 + ML-KEM-512` are refused), NIST category 5, and no `ecc-256` or
+`ecc-384`.
 In practice, `ML-DSA-87` and `ML-KEM-1024`.
 
 It covers algorithm selection only. `cp.v1` transcripts and Merkle trees use SHA3-256, while CNSA
@@ -72,7 +75,7 @@ advice to use the highest security level each application supports, and refuse `
 | Situation | Start with |
 | :--- | :--- |
 | Measuring what you have today | `legacy-2025` with an audit hook |
-| Responding to the December 2026 guidance | `nsa-dec2026-transition` |
+| Retiring 256-bit curves (for example after the December 2026 NSA advisory) | `ecc256-sunset` |
 | National security systems or CNSA 2.0 procurement | `cnsa-2.0` |
 | Long-lived signatures: releases, firmware, policy bundles | `multi-family-hedged` |
 | A credible lattice break | `hash-only-emergency` for verifiers first, then signers |

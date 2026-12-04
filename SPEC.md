@@ -1,8 +1,8 @@
 # Counterpoise Protocol & Policy Specification (`cp.v1`)
 
-**Status:** Active Reference Implementation (`v0.3.0` — **unaudited**; see Section 2)  
-**Target Runtime Reference:** Node.js ≥ 26.0.0 (OpenSSL ≥ 3.5 native `node:crypto`, zero runtime dependencies)  
-**Portability:** Wire formats, canonical transcripts, KEM combiners, Merkle trees, policy schemas, and conformance vectors are language-agnostic.
+**Status:** Reference implementation `v0.5.0`, **unaudited** (see Section 2)  
+**Target Runtime Reference:** Node.js ≥ 24.7.0, tested on 24 and 26 (OpenSSL ≥ 3.5 native `node:crypto`, zero runtime dependencies)  
+**Portability:** Wire formats, canonical transcripts, KEM combiners, Merkle trees and policy schemas are specified without reference to JavaScript. The reference vectors (positive and reject) come from a single implementation so far.
 
 ---
 
@@ -10,11 +10,11 @@
 
 Most post-quantum cryptography (PQC) migration libraries assume a static, one-time swap from classical public-key algorithms (RSA, ECDSA, ECDH) to a single post-quantum suite (ML-KEM, ML-DSA).
 
-The cryptographic events of late November and early December 2026 demonstrated why static algorithm selection is no longer sufficient:
+Events in late November and early December 2026 illustrate why a single, fixed algorithm choice is brittle:
 
-1. **Accelerated classical pressure:** Coordinated NSA, CISA, and ONCD advisories (*"Immediate Actions to Push Toward Post-Quantum"*, December 2026) cited frontier-AI disclosures affecting deployed cryptography and prioritized rapid retirement of non-CNSA elliptic curves (notably 256-bit curves such as `P-256`, `X25519`, and `Ed25519`) ahead of CNSA 2.0 milestones.
-2. **Eroding asymptotic margins on structured math:** Theoretical lattice cryptanalysis produced with frontier AI (Anthropic's November 30, 2026 module-lattice papers and formal Lean 4 proofs) posed zero practical threat at standardized NIST parameters, yet demonstrated that structured algebraic assumptions can lose asymptotic safety margin faster than multi-year software lifecycles can react.
-3. **Orthogonal mathematical diversity ("math-to-muddle"):** Public-key schemes based on elliptic curves, factoring, and structured lattices expose rich algebraic structure, whereas hash-based signatures (`SLH-DSA`, FIPS 205) and symmetric ciphers (`AES-256`) rely on minimal algebraic assumptions.
+1. **Pressure on classical curves.** The NSA advisory *"Immediate Actions to Push Toward Post-Quantum"* (December 2026), with a joint ONCD/NSA/CISA statement, cited disclosures from "frontier SI companies" and told national security system owners to inventory algorithms outside CNSA 1.0/2.0, naming EdDSA and pairing-based cryptography explicitly. P-256 has been outside CNSA since 2015, so its exclusion is not new; what is new is the urgency. The joint statement says the advances "do not present an immediate and widespread threat". Some cryptographers, notably Filippo Valsorda, read the list as hinting at a classical weakness in 256-bit curves; that reading is unconfirmed and disputed.
+2. **Shrinking asymptotic margins on structured lattices.** Papers published by Anthropic on 30 November 2026 (with Lean 4 proofs) gave a quasi-polynomial quantum attack on Module-LWE over power-of-two cyclotomic rings. By the authors' own account and the CIRG assessment it is far from practical at ML-KEM and ML-DSA parameters, but it shows that structured algebraic assumptions can lose margin faster than software lifecycles react. The CIRG statement recommends hybrids that combine different mathematical foundations.
+3. **Different foundations fail differently.** Schemes based on elliptic curves, factoring and structured lattices expose rich algebraic structure, whereas hash-based signatures (`SLH-DSA`, FIPS 205) rely on minimal assumptions.
 
 **Counterpoise** formalizes an architectural layer *above* standardized cryptographic primitives:
 
@@ -30,8 +30,23 @@ Counterpoise **does not**:
 
 * Implement custom cryptographic primitives, finite-field arithmetic, lattice math, or hash functions. All primitives are delegated to audited FIPS/IETF implementations (OpenSSL ≥ 3.5 via Node.js `node:crypto` in the reference package, or an external `CryptoProvider`).
 * Replace TLS, SSH, or WebPKI transport protocols. Counterpoise targets **application-layer signing and envelope encryption** (tokens, webhooks, secrets, database records, configuration bundles, and release artifacts).
-* Claim "AI-proof" or "unbreakable" cryptography. Its guarantee is strictly compositional: *if a policy requires $k$ independent assumption classes, an adversary must break all $k$ classes (or compromise all $k$ keys) to forge a signature or recover a combined key.*
-* Substitute for an independent cryptographic audit. **`v0.3.x` is an unaudited reference implementation** intended for evaluation, prototyping, CI policy gates, and architectural reference; teams should require independent review before protecting high-value production secrets in a new wire format.
+* Claim "AI-proof" or "unbreakable" cryptography. Its goal is compositional: *if a policy requires $k$ independent assumption classes, an adversary should have to break all $k$ classes (or compromise all $k$ keys) to forge a signature or recover a combined key*, subject to the shared dependencies in Section 2.1. This is a design target backed by tests, not a proof.
+* Substitute for an independent cryptographic audit. **`v0.5.x` is an unaudited reference implementation** intended for evaluation, prototyping, CI policy gates, and architectural reference; teams should require independent review before protecting high-value production secrets in a new wire format.
+
+### 2.1 Shared Dependencies & Known Limitations
+
+"Independent" assumption classes are independent only in their public-key math. They share:
+
+* **SHA3-256.** Every `T_sig` contains `SHA3-256(payload)` (or a SHA3-256 Merkle root), so a SHA3-256 collision forges across every class at once. Collision resistance is therefore capped at about 128 bits regardless of the NIST category of the signature algorithms. RFC 10073 composite signatures share this pre-hash structure. `SLH-DSA-SHA2-*` additionally depends on SHA-2.
+* **The combiner and AES-256-GCM** for envelopes (Section 6). The KEM combiner has no security proof, and AES-GCM is not key-committing (Section 6.3.1).
+* **The taxonomy itself is a judgment.** `module-lattice` groups Module-LWE (ML-KEM) and Module-SIS (ML-DSA); a policy author who considers them separable must say so in a custom class.
+
+Other known limitations of `cp.v1`, each a candidate for a future wire-format version:
+
+* Transcripts commit to `keyId` strings rather than hashes of public keys, so key binding relies on the caller's resolver mapping each `keyId` to the right key.
+* ML-DSA and SLH-DSA are called with an empty FIPS 204/205 context string; domain separation comes from the `counterpoise.sig.v1` transcript prefix instead.
+* Merkle trees have no blinding nodes, so inclusion proofs reveal sibling hashes.
+* An envelope's `policyId` and `createdAt` are not authenticated (Section 6.1).
 
 ---
 
@@ -50,7 +65,7 @@ Every primitive supported by Counterpoise carries structured metadata separating
 | `code-based` | Decoding random linear codes (e.g. HQC, Classic McEliece); reserved | Yes | Algebraic |
 | `hash-function` | Collision / second-preimage resistance of SHA-2 / SHAKE | Yes | Minimal hash |
 
-*(`unstructured-lattice` and `code-based` are reserved so policies can name them today; algorithms will be registered once runtime support lands. The November 2026 quantum algorithm targets low-rank module lattices, while its companion reductions strengthened confidence in unstructured lattices, which is why the two lattice classes are kept separate.)*
+*(`unstructured-lattice` and `code-based` are reserved so policies can name them today; algorithms will be registered once runtime support lands. The November 2026 quantum algorithm targets structured (module) lattices over power-of-two cyclotomic rings, while its companion results strengthened confidence in unstructured lattices, which is why the two lattice classes are kept separate.)*
 
 ### 3.2 Supported Algorithms (`v0.1`)
 
@@ -136,7 +151,7 @@ To guarantee cross-language determinism and eliminate JSON canonicalization bugs
 ```
 
 * **`mode`:** `"direct"` in `v0.1`. The value `"merkle-inclusion"` is reserved for `v0.2` (where `payloadDigest` binds a SHA-256 Merkle root and each artifact carries a compact inclusion proof, amortizing `SLH-DSA` cost across release bundles).
-* **`signatures` ordering:** Signer entries MUST be sorted lexicographically by `(alg, keyId)` before transcript construction and serialization. Duplicate `(alg, keyId)` pairs MUST be rejected.
+* **`signatures` ordering:** Signer entries MUST be sorted by `(alg, keyId)`, comparing the UTF-8 encodings as unsigned bytes (`v0.5`; identical to the earlier UTF-16 order for ASCII identifiers), before transcript construction and serialization. Duplicate `(alg, keyId)` pairs MUST be rejected.
 
 ### 5.2 Canonical Signature Transcript (`T_sig`)
 
@@ -163,15 +178,15 @@ T_sig(i) =
 Verification takes `(payload, bundle, keyResolver, policy)` and MUST execute in this order:
 
 1. **Structural validation:** Check `v === "cp.sig.v1"`, `mode === "direct"`, `payloadHashAlg === "sha3-256"`, non-empty `signatures`, strict sort order, no duplicate `(alg, keyId)`, all `alg` values known in registry.
-2. **Context check:** If the caller specifies an `expectedContext`, verify exact match (`bundle.context === expectedContext`).
+2. **Context check:** The caller MUST supply `expectedContext` (`v0.5`; the empty string only for artifacts created without one). Reject unless `bundle.context === expectedContext`.
 3. **Payload digest check:** Compute `SHA3-256(payload)` and compare in constant time against `bundle.payloadDigest`.
 4. **Cryptographic verification:** For **every** entry in `bundle.signatures`:
    * Reconstruct `T_sig(i)` (including the full declared signer set).
    * Resolve the public key by `keyId` and assert the resolved key's algorithm matches `entry.alg`.
    * Verify `entry.sig` over `T_sig(i)`.
    * **Strict binding invariant:** Because `T_sig(i)` commits to the complete sorted `signatures` array, stripping *any* signature invalidates *every remaining* signature.
-   * **Behavior on unknown/untrusted keys or revoked families:** Each entry records `{ valid, keyId, alg, family, assumptionClass }`. A signature whose cryptographic verification fails is **always invalid** and causes bundle verification to fail (no partial acceptance of forged entries).
-5. **Policy evaluation:** Evaluate the set of verified signatures against the verifier's **local** `policy` (ignoring `bundle.policyId`, which is informational only). Verification succeeds if and only if all signatures are cryptographically valid **and** the verified set satisfies the local policy (or emits structured audit violations when `policy.mode === "audit"`).
+   * **Behavior on unknown/untrusted keys or revoked families:** Each entry records `{ valid, keyId, alg, family, assumptionClass }`. A signature whose cryptographic verification fails is **always invalid** and causes bundle verification to fail (no partial acceptance of forged entries). An entry whose public key cannot be resolved also fails the bundle, **except** when the verifier's policy distrusts that entry's algorithm at the verification stage (`v0.5`): the entry is then recorded as `skipped`, is not checked, and counts toward nothing, so a verifier can delete keys it distrusts without rejecting co-signed bundles. Stripping protection is unaffected, because every other signer committed to the skipped entry.
+5. **Policy evaluation:** Evaluate the set of verified signatures against the verifier's **local** `policy` (ignoring `bundle.policyId`, which is informational only). Verification succeeds if and only if all signatures are cryptographically valid **and** the verified set satisfies the local policy (or emits structured audit violations when `policy.mode === "audit"`; non-overridable findings, including `NO_TRUSTED_ALGORITHM`, still fail). The caller must supply `expectedContext`; a bundle whose `context` differs is rejected before any signature is checked.
 
 ---
 
@@ -214,7 +229,8 @@ Verification takes `(payload, bundle, keyResolver, policy)` and MUST execute in 
 ```
 
 * **`grants`:** Each grant represents a key-encapsulation group protecting the random 256-bit Data Encryption Key (`DEK`). A single grant combines $k \ge 1$ independent KEM components (e.g., `ecdh-p384` + `ml-kem-1024`). Multiple grants allow multi-recipient envelopes or staged key rotation.
-* **`components` ordering:** Within each grant, `components` MUST be sorted lexicographically by `(alg, keyId)`. Duplicate `(alg, keyId)` within a grant MUST be rejected.
+* **`components` ordering:** Within each grant, `components` MUST be sorted by `(alg, keyId)` in UTF-8 byte order. Duplicate `(alg, keyId)` within a grant MUST be rejected.
+* **Unauthenticated header fields:** `policyId` and `createdAt` are informational. Neither is covered by `AAD_payload` or a grant's wrap AAD, so either can be edited without detection; openers MUST NOT rely on them. Use `sealAuthenticated()` (Section 6.5) when the sender and time matter.
 
 ### 6.2 Multi-Family KEM Combiner (`KEK` Derivation)
 
@@ -246,7 +262,7 @@ Following NIST SP 800-56C and the ciphertext-binding principles of IETF LAMPS co
    ```
 5. Wrap the 32-byte `DEK` with `AES-256-GCM(key = KEK, nonce = wrapNonce, plaintext = DEK, aad = Salt)`.
 
-> **Combiner rationale & audit status:** This N-ary combiner generalizes the ciphertext- and public-key-binding structure of X-Wing (`draft-connolly-cfrg-xwing-kem`), Chempat, and IETF LAMPS Composite KEM (`draft-ietf-lamps-pq-composite-kem`) under NIST SP 800-56C HKDF extraction so a single policy engine can compose arbitrary sorted KEM pairs (for example `ecdh-p384 + ml-kem-1024` today and `ml-kem-1024 + hqc` in the future) rather than hardcoding `X25519 + ML-KEM-768`. It has **not** undergone an independent formal IND-CCA2 proof; if you only need a fixed `X25519 + ML-KEM-768` hybrid or standardized CMS/X.509 interoperability, prefer X-Wing, HPKE (`draft-ietf-hpke-pq`), or IETF LAMPS Composite directly.
+> **Combiner rationale & audit status:** This N-ary combiner generalizes the ciphertext- and public-key-binding structure of X-Wing (`draft-connolly-cfrg-xwing-kem`), Chempat, and IETF LAMPS Composite KEM (`draft-ietf-lamps-pq-composite-kem`) under NIST SP 800-56C HKDF extraction so a single policy engine can compose arbitrary sorted KEM pairs (for example `ecdh-p384 + ml-kem-1024` today and `ml-kem-1024 + hqc` in the future) rather than hardcoding `X25519 + ML-KEM-768`. It has **not** undergone an independent formal IND-CCA2 proof. Its `Salt` binds a superset of what the CFRG hybrid-KEM combiner draft (`draft-irtf-cfrg-hybrid-kems`) hashes, but it differs from that draft in two ways that matter for a proof: the draft covers exactly two components, and it uses a single KDF call over every input, whereas `cp.v1` places public data in the HKDF salt (the HMAC key) and the secrets in the IKM. KEK secrecy when only one component holds therefore rests on HMAC behaving as a dual PRF, the same idealization TLS 1.3 hybrid key exchange relies on, and an N-component proof would follow the split-key-PRF approach of Giacon, Heuer and Poettering (ePrint 2018/024). If you only need a fixed `X25519 + ML-KEM-768` hybrid or standardized CMS/X.509 interoperability, prefer X-Wing, HPKE with post-quantum KEMs, or IETF LAMPS composite KEMs directly.
 
 ### 6.3 Payload AEAD & Header Binding (`AAD_payload`)
 
@@ -260,16 +276,22 @@ AAD_payload =
  || LP_STR(kdf)
 ```
 
-*(Note: `grants` and `policyId` are intentionally excluded from `AAD_payload` so authorized `rewrap` operations can add/replace grants without decrypting and re-encrypting large payloads. Each grant's own `wrappedDek` is cryptographically bound to its exact component list and context via `Salt` as the wrap AAD, preventing any component stripping or swapping inside a grant. When full forward security against a compromised or harvested old grant is required, callers MUST use `reseal`, which generates a fresh `DEK` and fresh `nonce`.)*
+*(Note: `grants`, `policyId` and `createdAt` are intentionally excluded from `AAD_payload` so authorized `rewrap` operations can add or replace grants without decrypting and re-encrypting large payloads. Each grant's own `wrappedDek` is bound to its exact component list and context via `Salt` as the wrap AAD, preventing component stripping or swapping inside a grant.)*
+
+#### 6.3.1 Key Commitment
+
+AES-256-GCM is not key-committing: a ciphertext and tag can be constructed that authenticate under two different keys ("invisible salamanders", Dodis et al., ePrint 2019/016; Albertini et al., ePrint 2020/1456). In `cp.v1` this means a **malicious sender** who controls several grants can wrap different DEKs for different recipients and craft one payload ciphertext that decrypts validly under each, so co-recipients see different plaintexts. `sealAuthenticated()` does not prevent this, because a malicious sender can sign both bodies. Recipients of a multi-grant envelope MUST NOT assume they all see the same plaintext. A future wire-format version will commit to the DEK (for example by including a hash of the DEK, or a key-committing AEAD, in the envelope).
 
 ### 6.4 Critical Lifecycle Distinction: `rewrap` vs. `reseal`
 
 | Operation | Generates Fresh DEK? | Re-Encrypts Payload? | When to Use |
 | :--- | :---: | :---: | :--- |
-| **`rewrap`** | No | No | Fast key rotation, adding recipients, or adding a PQ grant when prior ciphertext was **not** exposed to an untrusted network or compromised key. |
-| **`reseal`** | **Yes** | **Yes** | **Required** when migrating away from a potentially harvested or weakened KEM (e.g., retiring `ecc-256` under Harvest-Now-Decrypt-Later), because re-wrapping the same `DEK` cannot protect plaintext if the old `DEK` was already captured. |
+| **`rewrap`** | No | No | Key rotation, adding recipients, or replacing a grant, when the existing DEK was protected by at least one trusted quantum-resistant KEM component. Dropping a classical-only grant during `rewrap` stops future copies from depending on that KEM. |
+| **`reseal`** | **Yes** | **Yes** | When no trusted quantum-resistant component protected the existing DEK (a classical-only grant, or every PQ component distrusted), so that later versions of the record share no DEK lineage with the weak grant and updates cannot reuse a key and nonce. |
 
-Counterpoise exposes **both** operations explicitly and defaults `needsUpgrade()` recommendations to `action: "reseal"` whenever an envelope's grant relies on a disallowed or deprecated classical KEM family.
+**Neither operation protects a copy that was already harvested.** An adversary who stored the old envelope keeps it, and `reseal` re-encrypts the same plaintext. Both operations change only what *future* copies depend on.
+
+`needsUpgrade()` and every `open()` result recommend `"reseal"` when no trusted quantum-resistant KEM component remains in the grant that was opened, and `"rewrap"` otherwise (for example `X25519 + ML-KEM-768` under `ecc256-sunset`, where ML-KEM still protects the DEK).
 
 ### 6.5 Sender-Authenticated Envelopes (`sealAuthenticated` / `openAuthenticated`, `v0.4`)
 
@@ -340,6 +362,7 @@ interface PolicyRuleSet {
   requireQuantumResistant?: boolean;           // at least one trusted primitive must be PQ
   requireAllQuantumResistant?: boolean;        // every trusted primitive must be PQ
   requireCnsa2?: boolean;                      // at least one trusted primitive must be CNSA 2.0 approved
+  requireAllCnsa2?: boolean;                   // every trusted primitive must be CNSA 2.0 approved (v0.5)
   minNistSecurityLevel?: 1 | 2 | 3 | 5;        // met by the strongest trusted primitive
   allowedFamilies?: AlgorithmFamily[];
   disallowedFamilies?: AlgorithmFamily[];      // hard failure in enforce mode
@@ -348,11 +371,11 @@ interface PolicyRuleSet {
   distrustedAssumptionClasses?: AssumptionClass[];
   requiredAssumptionClasses?: AssumptionClass[]; // must be present among TRUSTED algorithms
   disallowedAssumptionClasses?: AssumptionClass[];
-  maxArtifactBytes?: number;                   // operational size budget (e.g. 8192 B for HTTP headers)
+  maxArtifactBytes?: number;                   // advisory size budget (e.g. 8192 B for HTTP headers): warns, never blocks
 }
 
 interface CryptoPolicy {
-  id: string;                    // e.g. "nsa-dec2026-transition@2026-12"
+  id: string;                    // e.g. "ecc256-sunset@2026-12"
   mode: "enforce" | "audit";
   signing?: PolicyRuleSet;       // applied by sign / signBatch / resign / resignRoot
   verification?: PolicyRuleSet;  // applied by verify / verifyRoot / verifyInclusion; defaults to signing
@@ -398,19 +421,26 @@ against a module-lattice-specific attack, and a strong partner of another class 
 weak lattice component's margin. Distrusted algorithms are not rank-checked, since they count for
 nothing.
 
-**Non-overridable findings (`v0.3`).** `KEY_REVOKED` and `KEY_NOT_YET_VALID` block the operation
-even when `mode: "audit"`. Audit mode exists to observe migration gaps, not to use revoked keys.
+**Non-overridable findings (`v0.3`, extended in `v0.5`).** `KEY_REVOKED`, `KEY_NOT_YET_VALID` and
+`NO_TRUSTED_ALGORITHM` block the operation even when `mode: "audit"`. Audit mode exists to observe
+migration gaps, not to use revoked keys or to accept an artifact whose every algorithm the policy
+distrusts. Other violations are reported with `compliant: false` and `allowed: true`.
+
+**Audit mode applies to acceptance only (`v0.5`).** Audit mode relaxes rules only at the `verify`
+and `open` stages, so a stricter policy can be measured against existing traffic before it is
+enforced. `sign`, `signBatch`, `seal` and the targets of `rewrap` / `reseal` / `resign` /
+`resignRoot` are always enforced: audit mode never creates a new non-compliant artifact.
 
 ### 7.2 Built-In Versioned Policy Presets (`v0.3`)
 
 1. **`legacy-2025`**: baseline permissive preset allowing `ecc-256` (`Ed25519`, `X25519`, `P-256`). Useful for demos, migration baselines, benchmarks, and for publishers re-reading their *own* legacy artifacts from trusted storage before `resign()` / `resignRoot()`.
-2. **`nsa-dec2026-transition`**: an *interpretation* of the 2 December 2026 NSA advisory, which directs national security system owners to inventory algorithms not approved in CNSA 1.0/2.0 (among elliptic curves, only P-384 and P-521 are approved) and accommodates RFC 10024 hybrid key exchange. It also follows cryptographers' reading that 256-bit curves may be weakened classically. The advisory itself does not label any curve "deprecated".
+2. **`ecc256-sunset`** (named `nsa-dec2026-transition` before `v0.5`): retires 256-bit elliptic curves as classical-only protection. It is one possible response to the December 2026 NSA advisory, which directs national security system owners to inventory algorithms outside CNSA 1.0/2.0 and accommodates RFC 10024 hybrid key exchange; it is not an official profile, and the advisory itself does not label any curve "deprecated". It also hedges against the unconfirmed reading that 256-bit curves may be weakened classically.
    * `signing` / `encryption`: require a quantum-resistant algorithm, so new `Ed25519`-only signatures and `X25519`-only envelopes are refused. Hybrids such as `X25519 + ML-KEM-768` remain allowed with a `DEPRECATED_FAMILY` warning. `minModuleRank: 3` refuses `ML-KEM-512` for new envelopes (`v0.4`); existing ones still open.
    * `verification`: `distrustedFamilies: ["ecc-256"]`, so `Ed25519`- or `P-256`-only bundles fail and bundles co-signed by `P-384`, `ML-DSA`, or `SLH-DSA` pass on the trusted leg. Operators who accept the risk can override `verification` with `deprecatedFamilies` for warn-only legacy verification.
-   * `decryption`: `deprecatedFamilies: ["ecc-256"]`, so existing envelopes open and are flagged for `reseal`.
-3. **`cnsa-2.0`**: CNSA 2.0 *algorithm* alignment: `requireAllQuantumResistant`, `requireCnsa2`, `minNistSecurityLevel: 5`, `disallowedFamilies: ["ecc-256", "ecc-384"]`. It does not make `cp.v1` artifacts CNSA 2.0-conformant end to end: transcripts and Merkle trees use `SHA3-256`, while CNSA 2.0 specifies SHA-384/512, and CNSA 2.0 lists LMS/XMSS rather than `SLH-DSA` for software signing.
+   * `decryption`: `deprecatedFamilies: ["ecc-256"]`, so existing envelopes open and are flagged for upgrade (`reseal` for classical-only grants, `rewrap` for hybrids).
+3. **`cnsa-2.0`**: CNSA 2.0 *algorithm* alignment: `requireAllQuantumResistant`, `requireCnsa2`, `requireAllCnsa2` (`v0.5`: no non-CNSA partner such as `SLH-DSA` or `ML-KEM-512` is admitted), `minNistSecurityLevel: 5`, `disallowedFamilies: ["ecc-256", "ecc-384"]`. It does not make `cp.v1` artifacts CNSA 2.0-conformant end to end: transcripts and Merkle trees use `SHA3-256`, while CNSA 2.0 specifies SHA-384/512, and CNSA 2.0 lists LMS/XMSS rather than `SLH-DSA` for software signing.
 4. **`multi-family-hedged`**:
-   * Signing: `minDistinctAssumptionClasses: 2`, `minDistinctQuantumResistantClasses: 2` (e.g., `ml-dsa-87` + `slh-dsa-*`), `minNistSecurityLevel: 3`, `minModuleRank: 5` (refuses `ML-DSA-44`), no `ecc-256`.
+   * Signing: `minDistinctAssumptionClasses: 2`, `minDistinctQuantumResistantClasses: 2` (e.g., `ml-dsa-87` + `slh-dsa-*`), `minNistSecurityLevel: 3`, `minModuleRank: 5` (refuses `ML-DSA-44`), no `ecc-256`. `minNistSecurityLevel` is met by the strongest primitive, so `ML-DSA-87 + SLH-DSA-128s` passes; once lattices are distrusted, its effective level is SLH-DSA-128s's category 1.
    * Encryption: `minDistinctAssumptionClasses: 2` plus quantum resistance and `minModuleRank: 3` (e.g., `ecdh-p384` + `ml-kem-1024`). This hedges a classical break of `ML-KEM`; against a quantum adversary only the lattice component remains (see 7.1).
 5. **`hash-only-emergency`**: response to a hypothetical structured-lattice break.
    * `signing`: only `SLH-DSA` (`requiredAssumptionClasses: ["hash-function"]`, `disallowedAssumptionClasses: ["elliptic-curve-dlog", "module-lattice"]`).
@@ -472,16 +502,22 @@ local. Consequently `sign`, `seal`, and `signBatch` return Promises as of `v0.3`
 | **Fake diversity (`P-256` + `P-384`)** | Diversity rules count distinct `assumptionClass` values, not distinct algorithm names or curve sizes. `minDistinctQuantumResistantClasses` additionally discounts classes a quantum adversary breaks anyway. |
 | **Forged legacy signature after a family break** | Verification-stage `distrustedFamilies` / `distrustedAssumptionClasses` stop a forgeable family from satisfying policy on its own, while co-signed bundles continue to verify on their trusted legs. `createdAt` is signer-supplied and is never treated as proof of age; use a trusted timestamp or transparency log for that. |
 | **Use of revoked keys under audit mode** | `KEY_REVOKED` and `KEY_NOT_YET_VALID` are non-overridable and block even in `mode: "audit"`. |
-| **Silent HNDL exposure after `rewrap`** | Explicit API separation between `rewrap` (DEK preserved) and `reseal` (fresh DEK + re-encryption), with `needsUpgrade` explicitly recommending `reseal` for deprecated classical KEMs. |
+| **Accepting a distrusted-only artifact under audit mode** (`v0.5`) | `NO_TRUSTED_ALGORITHM` is non-overridable, so audit mode never verifies, opens or creates an artifact on the strength of distrusted algorithms alone. |
+| **Cross-purpose replay by omission** (`v0.5`) | `expectedContext` (verify, open, lifecycle operations) and `expectedItemId` (inclusion proofs) are required; calling without them throws instead of skipping the check. |
+| **Upgrading a record whose DEK was protected only classically** | Explicit API separation between `rewrap` (DEK preserved) and `reseal` (fresh DEK + re-encryption); `needsUpgrade` recommends `reseal` when no trusted quantum-resistant component protected the DEK. Neither operation protects copies already harvested (Section 6.4). |
+| **Audit mode creating weak artifacts** (`v0.5`) | Audit mode relaxes rules only when verifying or opening; `sign` and `seal` are always enforced. |
+| **Verifier deletes a distrusted key and loses co-signed bundles** (`v0.5`) | An unresolvable signer whose algorithm the policy distrusts is skipped and counts toward nothing (Section 5.3). |
 | **Surreptitious forwarding of a signed, encrypted message** (`v0.4`) | `sealAuthenticated()` signs the full recipient binding (grant IDs, key IDs, public-key hashes); `openAuthenticated()` rejects envelopes whose grants or the opener's key hashes differ from that binding. |
 | **Typo or unknown rule in a policy file silently weakening it** (`v0.4`) | `cp.policy.v1` parsing rejects unknown keys and values outright; CI loads the same file it reviews. |
 | **Private keys leaking through the CLI** (`v0.4`) | `keygen` writes keys only to a file (owner-only on POSIX, never overwriting without `--force`) and never to stdout; batch item IDs that are absolute or contain `..` are rejected before any sidecar file is written. |
-| **Transport / header blowup (`431`)** | Optional `maxArtifactBytes` budget checks surface size violations during signing/verification and audit telemetry before production rollout. |
+| **Transport / header blowup (`431`)** | Optional, advisory `maxArtifactBytes` budget emits `ARTIFACT_EXCEEDS_SIZE_BUDGET` warnings during signing, verification and in audit telemetry; it never blocks. |
 
 ### Out-of-Scope Threats
 * Compromise of the host OS, Node.js/OpenSSL runtime, or private key storage (KMS/HSM integration is supported via the async `CryptoProvider` / key-resolver hooks, not enforced by the library).
 * Sender authentication for plain `seal()` envelopes. These are anonymous public-key encryption (like HPKE base mode): anyone holding the recipients' public keys can create one, any co-recipient learns the DEK, and `createdAt` / `policyId` are unauthenticated. Use `sealAuthenticated()` (§6.5) when the recipient needs to know who sent it. Even then, co-recipients in a multi-grant envelope share the DEK, and sender signatures are not deniable.
 * Side-channel attacks inside the underlying OpenSSL primitives (delegated to OpenSSL 3.5+ constant-time implementations).
+* A malicious sender giving co-recipients different plaintexts through a non-key-committing AEAD (Section 6.3.1), until a DEK commitment ships.
+* A break of SHA3-256, which is shared by every signature leg and every Merkle tree (Section 2.1).
 
 ---
 
@@ -489,11 +525,13 @@ local. Consequently `sign`, `seal`, and `signBatch` return Promises as of `v0.3`
 
 To support high-volume software, firmware, and container signing without paying `SLH-DSA` latency (~590 ms) and wire size (17–49 KB) per file, `cp.sig.v1` defines `mode: "merkle-inclusion"` paired with compact `cp.proof.v1` inclusion proofs.
 
-### 9.1 RFC 6962 Binary-Split `SHA3-256` Merkle Tree
+### 9.1 RFC 6962-Style Binary-Split `SHA3-256` Merkle Tree
+
+The tree follows RFC 6962's split rule and leaf/node domain separation, with SHA3-256, a counterpoise-specific leaf encoding that binds `itemId`, and canonical item ordering. It is not byte-compatible with RFC 6962 or 9162 logs. It has no blinding nodes, so proofs reveal sibling hashes; do not batch items whose existence or digests are confidential.
 
 Given a non-empty set of items with unique `itemId` strings and 32-byte `SHA3-256` payload digests:
 
-1. **Canonical ordering:** Sort items lexicographically by `itemId` (strict UTF-16 code-unit order). Duplicate `itemId`s MUST be rejected.
+1. **Canonical ordering:** Sort items by `itemId`, comparing the UTF-8 encodings as unsigned bytes (`v0.5`; before `v0.5` the reference implementation used UTF-16 code-unit order, which differs only for identifiers mixing characters above U+FFFF with characters from U+E000 to U+FFFF). Duplicate `itemId`s MUST be rejected.
 2. **Domain-separated leaf hash (prevents second-preimage and file-swap attacks):**
    ```text
    H_leaf(itemId, payloadDigest) =
@@ -552,7 +590,7 @@ Given a non-empty set of items with unique `itemId` strings and 32-byte `SHA3-25
 | Threat | Mitigation |
 | :--- | :--- |
 | **Second-preimage internal-node-as-leaf** | Leaf hashes start with `0x00 \|\| "counterpoise.merkle.leaf.v1" \|\| 0x00`; internal nodes start with `0x01`. |
-| **Item swap within a release batch** | `itemId` is hashed into `H_leaf`; verifiers enforce `expectedItemId`. |
+| **Item swap within a release batch** | `itemId` is hashed into `H_leaf`; `expectedItemId` is a required argument of every inclusion check (`v0.5`). |
 | **Duplicate-leaf / subtree truncation** | RFC 6962 binary split never duplicates leaves, and `treeSize` is bound inside `T_sig`. |
 | **Mode confusion (`direct` vs `merkle-inclusion`)** | `mode` is bound into `T_sig`; `verify()` rejects `merkle-inclusion` bundles and `verifyRoot()` rejects `direct` bundles. |
 | **Key revocation & expiry (`I-11`)** | `revokedKeyIds` hard-blocks `sign`, `verify`, `verifyRoot`, `seal`, and `open`, including in `audit` mode. `notBefore`/`notAfter` hard-blocks `sign`, `verify`, and `seal`, while `open` emits a `KEY_EXPIRED` warning + `needsUpgrade` so archived ciphertexts can still be decrypted and `reseal()`ed. |
@@ -565,10 +603,12 @@ Counterpoise is an exploration of **policy-driven assumption diversity** in appl
 
 | Existing Standard / Tool | What It Solves Better | Where Counterpoise Differs |
 | :--- | :--- | :--- |
-| **Google Tink** | Mature, audited multi-language keysets, KMS integrations, and key rotation. | Tink models algorithm-specific key templates rather than two-axis `family` vs. `assumptionClass` diversity, `rewrap` vs. `reseal` HNDL recommendations, or RFC 6962 Merkle batching. |
-| **JOSE / COSE (`RFC 9964`)** | Interoperable OIDC/JWT/JWS tokens across browsers, gateways, and existing libraries (`panva/jose`). | Standard JOSE signs with a single algorithm per JWS signature and has no native anti-stripping multi-assumption combiner or policy-driven assumption taxonomy. |
-| **IETF LAMPS Composite (`RFC 10082`) & X-Wing** | Standardized PKIX/CMS composite certificates and a formally analyzed fixed `X25519 + ML-KEM-768` hybrid. | Fixed composite OIDs/pairs cannot dynamically enforce "any two independent assumption classes, excluding `ecc-256`" or swap policies via config. |
+| **Google Tink** | Mature, audited multi-language keysets, KMS integrations, and key rotation. | Tink models algorithm-specific key templates rather than two-axis `family` vs. `assumptionClass` diversity, per-read `rewrap` / `reseal` recommendations, or Merkle batching. |
+| **AWS Encryption SDK, HashiCorp Vault Transit** | Audited envelope encryption with KMS integration. The ESDK commitment policy (`RequireEncryptAllowDecrypt`) and Vault's `min_encryption_version` / `min_decryption_version` are the direct ancestors of stage-specific rules, and Vault `rewrap` / KMS `ReEncrypt` of `rewrap`. | Their stage rules govern one property each (key commitment, key version); they have no assumption taxonomy or distrust state. |
+| **Red Hat system-wide crypto-policies; NIST SP 800-131A** | OS-level policy levels with sub-policies (`DEFAULT:NO-SHA1`); SP 800-131A's "legacy use" is the ancestor of distrust. | Allow/deny by algorithm name and size, at the OS and protocol level rather than per application call. |
+| **JOSE / COSE (ML-DSA: `RFC 9964`)** | Interoperable OIDC/JWT/JWS tokens across browsers, gateways, and existing libraries (`panva/jose`). | Standard JOSE signs with a single algorithm per JWS signature and has no native anti-stripping multi-assumption combiner or policy-driven assumption taxonomy. |
+| **IETF LAMPS composite signatures (`RFC 10073` X.509, `RFC 10082` CMS), composite KEMs & X-Wing** | Standardized PKIX/CMS composite certificates and a formally analyzed fixed `X25519 + ML-KEM-768` hybrid. Hybrid-signature separability is analysed by Bindel et al. (ePrint 2017/460) and the PQUIP hybrid-signature-spectrums draft. | Fixed composite OIDs and pairs cannot enforce "any two independent assumption classes, excluding `ecc-256`" or swap policies via config. |
 | **age** | Minimal, widely audited file encryption with a clean UX and emerging PQ plugins. | `age` targets file encryption rather than programmable policy evaluation, multi-family signing, or database/record `rewrap` vs. `reseal` lifecycles. |
-| **Sigstore / Cosign & Cloudflare MTCs** | Full transparency-log infrastructure and WebPKI Merkle Tree Certificates at internet scale. | Counterpoise brings the MTC Merkle-amortization pattern down to a standalone, zero-infrastructure library and CLI for offline release/firmware batches. |
+| **Sigstore / Cosign, Merkle Tree Certificates, TUF** | Full transparency-log infrastructure, WebPKI Merkle Tree Certificates at internet scale, and signed manifests. Batch signing itself follows TLS batch signing (Benjamin) and "Batch Signatures, Revisited" (ePrint 2023/492). | Counterpoise packages Merkle batching as a standalone, zero-infrastructure library and CLI with policy-aware `resignRoot`. Compared with one signed manifest it costs the same single signature; its gain is self-contained per-artifact proofs. |
 
 

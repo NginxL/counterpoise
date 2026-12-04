@@ -86,7 +86,7 @@ describe("multi-family hybrid envelope encryption (cp.env.v1)", () => {
 
     await assert.rejects(
       () =>
-        open(legacyEnv, {
+        open(legacyEnv, { expectedContext: legacyEnv.context,
           resolveKey: ring,
           policy: POLICY_PRESETS["cnsa-2.0"],
         }),
@@ -151,7 +151,7 @@ describe("multi-family hybrid envelope encryption (cp.env.v1)", () => {
     const tamperedCtx: EncryptedEnvelope = { ...env, context: "other.ctx" };
     await assert.rejects(
       () =>
-        open(tamperedCtx, {
+        open(tamperedCtx, { expectedContext: tamperedCtx.context,
           resolveKey: ring,
           policy: POLICY_PRESETS["multi-family-hedged"],
         }),
@@ -166,14 +166,14 @@ describe("multi-family hybrid envelope encryption (cp.env.v1)", () => {
       context: "records.v1",
     });
 
-    const upgradeCheck = needsUpgrade(legacyEnv, POLICY_PRESETS["nsa-dec2026-transition"]);
+    const upgradeCheck = needsUpgrade(legacyEnv, POLICY_PRESETS["ecc256-sunset"]);
     assert.equal(upgradeCheck.upgrade, true);
     assert.equal(upgradeCheck.action, "reseal");
 
     // rewrap keeps identical ciphertext & nonce while upgrading grant to multi-family-hedged
-    const rewrapped = await rewrap(legacyEnv, {
+    const rewrapped = await rewrap(legacyEnv, { expectedContext: legacyEnv.context,
       resolveKey: ring,
-      readPolicy: POLICY_PRESETS["nsa-dec2026-transition"],
+      readPolicy: POLICY_PRESETS["ecc256-sunset"],
       targetPolicy: POLICY_PRESETS["multi-family-hedged"],
       newRecipients: [kP384.publicKey, kMlKem1024.publicKey],
       newGrantId: "hedged-2026",
@@ -189,9 +189,9 @@ describe("multi-family hybrid envelope encryption (cp.env.v1)", () => {
     assert.equal(Buffer.from(openedRewrapped.plaintext).toString("utf8"), secret);
 
     // reseal generates brand-new DEK, nonce, and ciphertext
-    const resealed = await reseal(legacyEnv, {
+    const resealed = await reseal(legacyEnv, { expectedContext: legacyEnv.context,
       resolveKey: ring,
-      readPolicy: POLICY_PRESETS["nsa-dec2026-transition"],
+      readPolicy: POLICY_PRESETS["ecc256-sunset"],
       targetPolicy: POLICY_PRESETS["multi-family-hedged"],
       newRecipients: [kP384.publicKey, kMlKem1024.publicKey],
       newGrantId: "resealed-2026",

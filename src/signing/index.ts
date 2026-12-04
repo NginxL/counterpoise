@@ -10,8 +10,13 @@ import {
   toBytes,
   u32be,
 } from "../encoding.js";
-import { CounterpoiseCryptoError, CounterpoisePolicyError } from "../errors.js";
-import { evaluatePolicy, type CryptoPolicy, type PolicyEvaluationResult } from "../policy/index.js";
+import { assertExpectedString, CounterpoiseCryptoError, CounterpoisePolicyError } from "../errors.js";
+import {
+  evaluatePolicy,
+  isAlgorithmDistrusted,
+  type CryptoPolicy,
+  type PolicyEvaluationResult,
+} from "../policy/index.js";
 import { Keyring } from "../provider/keyring.js";
 import { defaultCryptoProvider } from "../provider/node.js";
 import type {
@@ -315,20 +320,35 @@ export interface SignatureCheckDetail {
   readonly family: AlgorithmFamily;
   readonly assumptionClass: AssumptionClass;
   readonly cryptographicallyValid: boolean;
+  /**
+   * True when the verifier no longer holds this signer's public key and the local policy
+   * distrusts its algorithm, so the signature was not checked. It counts toward nothing;
+   * the bundle still verifies if its other signatures are valid and satisfy the policy.
+   * Stripping protection is unaffected: every other signer committed to this entry.
+   */
+  readonly skipped?: boolean;
   readonly reason?: string;
 }
 
 export interface VerifyOptions {
   readonly resolveKey: PublicKeyResolver | Keyring;
   readonly policy: CryptoPolicy;
-  readonly expectedContext?: string;
+  /**
+   * The application context the bundle must have been signed under. Required: a
+   * bundle signed for one purpose must not verify for another.
+   */
+  readonly expectedContext: string;
   readonly provider?: CryptoProvider;
 }
 
 export interface VerifyResult {
   /** True iff cryptographic verification passed AND local policy allows the verified set. */
   readonly ok: boolean;
-  /** True iff bundle structure, context, digest, and EVERY signature verified cleanly. */
+  /**
+   * True iff bundle structure, context and digest are valid and every signature that was
+   * checked verified cleanly. Only a distrusted signer whose public key the verifier no
+   * longer holds is left unchecked (see SignatureCheckDetail.skipped).
+   */
   readonly cryptoValid: boolean;
   readonly reason?: string;
   readonly context: string;
@@ -381,6 +401,11 @@ export async function verifyBundleCore(
   expectedPayload?: Uint8Array | string,
 ): Promise<VerifyResult & { readonly decodedDigest?: Uint8Array }> {
   const provider = options.provider ?? defaultCryptoProvider();
+  assertExpectedString(
+    options.expectedContext,
+    "expectedContext",
+    expectedMode === "direct" ? "verify" : "verifyRoot",
+  );
 
   if (!validateBundleStructure(bundle)) {
     return {
@@ -425,7 +450,7 @@ export async function verifyBundleCore(
     }
   }
 
-  if (options.expectedContext !== undefined && bundle.context !== options.expectedContext) {
+  if (bundle.context !== options.expectedContext) {
     return {
       ok: false,
       cryptoValid: false,
@@ -490,6 +515,21 @@ export async function verifyBundleCore(
   for (const entry of bundle.signatures) {
     const spec = getSigAlgorithm(entry.alg);
     const pubKey = await resolver(entry.keyId);
+
+    if (!pubKey && isAlgorithmDistrusted(options.policy, "sig", "verify", entry.alg)) {
+      // The verifier removed a key whose algorithm it distrusts. Skip this leg rather than
+      // fail the whole bundle; it would count for nothing even if it verified.
+      details.push({
+        keyId: entry.keyId,
+        alg: entry.alg,
+        family: spec.family,
+        assumptionClass: spec.assumptionClass,
+        cryptographicallyValid: false,
+        skipped: true,
+        reason: `Public key "${entry.keyId}" not available; ${entry.alg} is distrusted under the local policy, so this signature was not checked and counts toward nothing`,
+      });
+      continue;
+    }
 
     if (!pubKey) {
       allValid = false;

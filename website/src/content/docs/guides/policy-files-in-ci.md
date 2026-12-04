@@ -83,7 +83,9 @@ telemetry, wrap the result: `createPolicy({ extends: policy, onAuditEvent })`.
 ## Rolling out a stricter policy
 
 1. Copy the current file and tighten it, but set `"mode": "audit"`.
-2. Deploy it and collect `onAuditEvent` events: every evaluation reports what it *would* have
-   rejected, without blocking. Revoked and not-yet-valid keys still block.
+2. Deploy it to verifiers and collect `onAuditEvent` events: every verify or open reports what it
+   *would* have rejected, without blocking. Revoked and not-yet-valid keys, and artifacts with
+   nothing trusted, still block, and signing or sealing under the stricter rules is enforced
+   immediately.
 3. Fix what shows up: re-sign bundles, reseal envelopes, rotate keys.
 4. Switch `"mode"` to `"enforce"` in a reviewed change.

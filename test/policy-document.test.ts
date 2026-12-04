@@ -24,7 +24,7 @@ import {
 
 describe("module-rank rules (minModuleRank)", () => {
   it("refuses ML-KEM-512 for new data under the transition preset but still opens old data", async () => {
-    const policy = POLICY_PRESETS["nsa-dec2026-transition"];
+    const policy = POLICY_PRESETS["ecc256-sunset"];
     const seal512 = evaluatePolicy({ operation: "kem", algorithms: ["ml-kem-512"], policy, lifecycleStage: "seal" });
     assert.ok(seal512.violations.some((v) => v.code === "MODULE_RANK_TOO_LOW"));
     const open512 = evaluatePolicy({ operation: "kem", algorithms: ["ml-kem-512"], policy, lifecycleStage: "open" });
@@ -173,6 +173,7 @@ describe("CLI: --policy-file, policy-export and hardening", () => {
       const bundle = await sign("hello", {
         signers: [signer as PrivateKeyRecord<SigAlgorithmId>],
         policy: POLICY_PRESETS["legacy-2025"],
+        context: "doc.v1",
       });
       const bundlePath = join(dir, "bundle.json");
       writeFileSync(bundlePath, JSON.stringify(bundle));
@@ -183,8 +184,11 @@ describe("CLI: --policy-file, policy-export and hardening", () => {
 
       const loose = join(dir, "loose.policy.json");
       writeFileSync(loose, JSON.stringify({ v: "cp.policy.v1", id: "loose", extends: "cnsa-2.0" }));
-      const ok = cli(["verify", payloadPath, bundlePath, "--keys", keysPath, "--policy-file", loose]);
+      const ok = cli(["verify", payloadPath, bundlePath, "--keys", keysPath, "--policy-file", loose, "--context", "doc.v1"]);
       assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+      const noContext = cli(["verify", payloadPath, bundlePath, "--keys", keysPath, "--policy-file", loose]);
+      assert.notEqual(noContext.status, 0);
+      assert.match(noContext.stderr, /--context <ctx> is required/);
 
       const both = cli(["policy-check", bundlePath, "--policy", "cnsa-2.0", "--policy-file", loose]);
       assert.notEqual(both.status, 0);

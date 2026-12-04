@@ -66,7 +66,8 @@ const result = await verify(payload, bundle, {
 console.log(result.ok); // true
 ```
 
-`ok` is true only if every signature verifies **and** the verifier's own policy accepts them. The
+`ok` is true only if every signature verifies **and** the verifier's own policy accepts them.
+`expectedContext` is required: a bundle signed for another purpose fails. The
 `policyId` written in the bundle is informational; the verifier's local policy always decides.
 
 ## 5. Simulate a lattice break

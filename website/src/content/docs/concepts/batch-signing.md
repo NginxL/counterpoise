@@ -11,11 +11,11 @@ once.
 ## How it works
 
 1. Each item has a unique `itemId` (for files, a relative path) and a payload. Items are sorted by
-   `itemId`.
+   the UTF-8 bytes of their `itemId`.
 2. Each item becomes a domain-separated leaf hash that binds both its `itemId` and the SHA3-256
    digest of its payload:
    `H_leaf = SHA3-256(0x00 || "counterpoise.merkle.leaf.v1" || 0x00 || LP(itemId) || LP(digest))`.
-3. Leaves are combined into an RFC 6962 binary-split tree with `H_node = SHA3-256(0x01 || left || right)`.
+3. Leaves are combined into an RFC 6962-style binary-split tree with `H_node = SHA3-256(0x01 || left || right)`.
    Odd leaves are never duplicated.
 4. The root is signed once as a `cp.sig.v1` bundle with `mode: "merkle-inclusion"`. The signature
    transcript also binds `treeSize`.
@@ -75,7 +75,7 @@ Proofs depend only on SHA3-256 hashes, not on the signature algorithms. When pol
 
 - **Verifiers** can switch first. Under `hash-only-emergency`, a root signed with
   `ML-DSA-87 + SLH-DSA` keeps verifying on its `SLH-DSA` signature.
-- **Publishers** then call `resignRoot(rootBundle, { resolveKey, readPolicy, targetPolicy, newSigners })`,
+- **Publishers** then call `resignRoot(rootBundle, { resolveKey, readPolicy, targetPolicy, newSigners, expectedContext })`,
   which verifies the root and signs it again. Every existing proof stays valid; no file is re-hashed
   and no proof is regenerated.
 
@@ -84,8 +84,8 @@ forged with a compromised key, so verify the source files independently first if
 
 ## Cost
 
-From the repository benchmark (Node.js 26.13.1, OpenSSL 3.5.9, `win32/arm64`, 4 KiB items,
-`ML-DSA-87 + SLH-DSA-128s`):
+From the repository benchmark on a single machine (Node.js 26.13.1, OpenSSL 3.5.9, Windows on
+arm64, 4 KiB items, `ML-DSA-87 + SLH-DSA-128s`):
 
 | Items | Sign | Verify all | Total size |
 | ---: | ---: | ---: | ---: |
@@ -93,7 +93,12 @@ From the repository benchmark (Node.js 26.13.1, OpenSSL 3.5.9, `win32/arm64`, 4 
 | 100 | 586 ms | 6.8 ms | 75 KB (563 B per proof) |
 | 1,000 | 612 ms | 53.7 ms | 742 KB (702 B per proof) |
 
-Signing 1,000 files directly would take about 10 minutes and 17 MB.
+Signing 1,000 files one by one is *extrapolated* from the single-signature time at about 10 minutes
+and 17 MB. The fairer comparison is one signed manifest (`SHA256SUMS`, TUF metadata), which also
+needs a single signature. Batching's advantage over a manifest is that each file's proof stands
+alone at a few hundred bytes, and `resignRoot()` can move the whole release to a new policy without
+touching any proof. Proofs reveal sibling hashes (there are no blinding nodes), so batch only items
+whose digests may be public.
 
 The [CLI](/counterpoise/reference/cli/#sign-batch) wraps all of this for directories; see
 [Signing a release](/counterpoise/guides/signing-releases/).

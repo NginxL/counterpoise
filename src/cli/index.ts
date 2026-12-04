@@ -43,13 +43,16 @@ Usage:
   counterpoise keygen --alg <algorithm> --out <private-keys.json> [--id <keyId>] [--public-out <public-keys.json>] [--force]
   counterpoise inspect <artifact.json>
   counterpoise policy-check <artifact.json> <policy>
-  counterpoise verify <payload-file> <bundle.json> --keys <public-keys.json> <policy> [--context <ctx>]
-  counterpoise sign-batch <file-or-dir...> --keys <private-keys.json> <policy> --out-dir <dir> [--context <ctx>] [--split-proofs]
-  counterpoise verify-batch <dir-or-file> --root <root.cp.sig.json> --proofs <proofs.cp.json> --keys <public-keys.json> <policy> [--item <itemId>] [--context <ctx>]
+  counterpoise verify <payload-file> <bundle.json> --keys <public-keys.json> <policy> --context <ctx>
+  counterpoise sign-batch <file-or-dir...> --keys <private-keys.json> <policy> --out-dir <dir> --context <ctx> [--split-proofs]
+  counterpoise verify-batch <dir-or-file> --root <root.cp.sig.json> --proofs <proofs.cp.json> --keys <public-keys.json> <policy> --context <ctx> [--item <itemId>]
   counterpoise bench
 
 <policy> is either --policy <preset> or --policy-file <policy.json> (a cp.policy.v1 document;
 see schema/cp-policy-v1.schema.json). Exactly one is required.
+
+--context names what an artifact is for (for example release.v2). sign-batch binds it into
+the signature, and verify / verify-batch refuse artifacts signed under any other context.
 
 keygen writes private keys only to a file, created with owner-only permissions (0600 on POSIX)
 and never overwriting an existing file unless --force is given.
@@ -93,6 +96,17 @@ function resolvePreset(name: string | undefined): CryptoPolicy {
     );
   }
   return POLICY_PRESETS[name as BuiltinPolicyPresetName];
+}
+
+/** --context is required wherever an artifact is signed or checked; a bare flag is an error. */
+function requireContextFlag(flags: Map<string, string>): string {
+  const context = flags.get("context");
+  if (context === undefined || context === "true") {
+    throw new Error(
+      "--context <ctx> is required: it names what the artifact is for (for example release.v2) and is checked on verify",
+    );
+  }
+  return context;
 }
 
 /** Resolve --policy <preset> or --policy-file <cp.policy.v1 JSON>; exactly one must be given. */
@@ -403,7 +417,7 @@ async function main(): Promise<void> {
       const keysFile = flags.get("keys");
       if (!payloadFile || !bundleFile || !keysFile) {
         throw new Error(
-          "Usage: counterpoise verify <payload-file> <bundle.json> --keys <public-keys.json> --policy <preset> [--context <ctx>]",
+          "Usage: counterpoise verify <payload-file> <bundle.json> --keys <public-keys.json> --policy <preset> --context <ctx>",
         );
       }
       const policy = resolvePolicy(flags);
@@ -414,12 +428,12 @@ async function main(): Promise<void> {
         | { publicKeys: SerializedPublicKeyRecord[] };
       const pubList = Array.isArray(rawKeys) ? rawKeys : rawKeys.publicKeys;
       const ring = Keyring.fromSerializedPublicKeys(pubList);
-      const expectedContext = flags.get("context");
+      const expectedContext = requireContextFlag(flags);
 
       const result = await verify(payload, bundle, {
         resolveKey: ring,
         policy,
-        ...(expectedContext !== undefined ? { expectedContext } : {}),
+        expectedContext,
       });
       console.log(JSON.stringify(result, null, 2));
       if (!result.ok) {
@@ -455,11 +469,11 @@ async function main(): Promise<void> {
       }
       for (const item of items) assertSafeItemId(item.itemId);
 
-      const context = flags.get("context");
+      const context = requireContextFlag(flags);
       const result = await signBatch(items, {
         signers,
         policy,
-        ...(context !== undefined ? { context } : {}),
+        context,
       });
 
       mkdirSync(outDir, { recursive: true });
@@ -504,7 +518,7 @@ async function main(): Promise<void> {
       const keysFile = flags.get("keys");
       if (!target || !rootFile || !proofsFile || !keysFile) {
         throw new Error(
-          "Usage: counterpoise verify-batch <dir-or-file> --root <root.cp.sig.json> --proofs <proofs.cp.json> --keys <public-keys.json> --policy <preset> [--item <itemId>] [--context <ctx>]",
+          "Usage: counterpoise verify-batch <dir-or-file> --root <root.cp.sig.json> --proofs <proofs.cp.json> --keys <public-keys.json> --policy <preset> --context <ctx> [--item <itemId>]",
         );
       }
       const policy = resolvePolicy(flags);
@@ -514,12 +528,12 @@ async function main(): Promise<void> {
         | { publicKeys: SerializedPublicKeyRecord[] };
       const pubList = Array.isArray(rawKeys) ? rawKeys : rawKeys.publicKeys;
       const ring = Keyring.fromSerializedPublicKeys(pubList);
-      const expectedContext = flags.get("context");
+      const expectedContext = requireContextFlag(flags);
 
       const verifiedRoot = await verifyRoot(rootBundle, {
         resolveKey: ring,
         policy,
-        ...(expectedContext !== undefined ? { expectedContext } : {}),
+        expectedContext,
       });
       if (!verifiedRoot.ok) {
         console.log(JSON.stringify({ ok: false, root: verifiedRoot }, null, 2));

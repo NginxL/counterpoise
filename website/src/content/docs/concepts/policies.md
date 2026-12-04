@@ -33,6 +33,7 @@ or load a JSON [policy document](/counterpoise/reference/policy-documents/).
 | `requireQuantumResistant` | At least one trusted algorithm is quantum-resistant |
 | `requireAllQuantumResistant` | Every trusted algorithm is quantum-resistant |
 | `requireCnsa2` | At least one trusted algorithm is CNSA 2.0 approved |
+| `requireAllCnsa2` | Every trusted algorithm is CNSA 2.0 approved |
 | `minNistSecurityLevel` | The strongest trusted algorithm reaches this NIST category (1, 2, 3 or 5) |
 | `minModuleRank` | Every trusted module-lattice algorithm has at least this rank |
 | `allowedFamilies` | Every algorithm's family is listed |
@@ -53,7 +54,7 @@ Creating and accepting an artifact are different decisions, so each has its own 
   signature from it proves nothing, and its signer-supplied `createdAt` cannot show it predates the
   break. So `verification` may need to distrust what `signing` merely deprecated.
 
-`nsa-dec2026-transition` does exactly this. When `verification` or `decryption` is omitted, the
+`ecc256-sunset` does exactly this. When `verification` or `decryption` is omitted, the
 `signing` or `encryption` rules apply. `rulesForStage(policy, operation, stage)` returns the rule
 set an evaluation will use.
 
@@ -73,11 +74,16 @@ re-sign: a hedged `ML-DSA + SLH-DSA` bundle keeps verifying on its `SLH-DSA` leg
 
 - In `enforce` mode, any violation makes `allowed` false. Creation throws
   `CounterpoisePolicyError`; verification returns `ok: false`; `open()` throws.
-- In `audit` mode, violations are reported (and sent to `onAuditEvent`) but do not block, so you can
-  measure how much traffic a stricter policy would reject before turning it on.
+- In `audit` mode, violations found while **verifying or opening** existing artifacts are reported
+  (and sent to `onAuditEvent`) but do not block, so you can measure how much traffic a stricter
+  policy would reject before turning it on. Creating artifacts (`sign`, `seal`, and the targets of
+  `rewrap`, `reseal`, `resign` and `resignRoot`) is always enforced: audit mode never mints a new
+  artifact that breaks the policy.
 
-Two findings block even in audit mode: `KEY_REVOKED` and `KEY_NOT_YET_VALID`. Audit mode is for
-observing migration gaps, not for using revoked keys.
+Three findings block even in audit mode: `KEY_REVOKED`, `KEY_NOT_YET_VALID` and
+`NO_TRUSTED_ALGORITHM`. Audit mode is for observing migration gaps, not for using revoked keys or for
+accepting an artifact whose every algorithm you have distrusted. Under audit mode `ok` can be true
+while `policy.compliant` is false; check `compliant` when you need to know the rules were met.
 
 ## What an evaluation returns
 
@@ -87,7 +93,7 @@ Every verify and open result, every `CounterpoisePolicyError` and every audit ev
 | Field | Meaning |
 | :--- | :--- |
 | `compliant` | No violations |
-| `allowed` | `compliant`, or audit mode with no non-overridable finding |
+| `allowed` | `compliant`, or audit mode while verifying or opening, with no non-overridable finding |
 | `needsUpgrade` | A violation, a deprecated family, a distrusted algorithm or an expired key |
 | `recommendedAction` | `none`, `resign`, `rewrap` or `reseal` |
 | `violations`, `warnings` | `PolicyFinding` objects with a `code`, `message` and the key, algorithm or class involved |

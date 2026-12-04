@@ -8,6 +8,7 @@
     "src/**/*.ts",
     "test/**/*.ts",
     "bench/**/*.ts",
-    "examples/**/*.ts"
+    "examples/**/*.ts",
+    "scripts/**/*.ts"
   ]
 }

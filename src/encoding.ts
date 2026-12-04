@@ -105,8 +105,13 @@ export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
  * Strict, locale-independent lexicographical comparison by UTF-16 code units.
  * Used for deterministic ordering of signers and KEM components across languages.
  */
+/**
+ * Canonical ordering for identifiers on the wire (signers, KEM components, grants, Merkle
+ * items): unsigned byte order of the UTF-8 encodings. Unlike JavaScript's default UTF-16
+ * code-unit order, this matches a plain byte comparison in Go, Rust, C or Python. The two
+ * orders agree for ASCII identifiers.
+ */
 export function compareLex(a: string, b: string): number {
-  if (a < b) return -1;
-  if (a > b) return 1;
-  return 0;
+  if (a === b) return 0;
+  return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 }

@@ -69,7 +69,7 @@ describe("sender-authenticated envelopes (sealAuthenticated / openAuthenticated)
       policy: hedged,
     });
     for (const ring of [bobRing, carolRing]) {
-      const opened = await openAuthenticated(env, { resolveKey: ring, senderKeys: senderPublic, policy: hedged });
+      const opened = await openAuthenticated(env, { expectedContext: env.context, resolveKey: ring, senderKeys: senderPublic, policy: hedged });
       assert.equal(Buffer.from(opened.plaintext).toString("utf8"), message);
       assert.deepEqual(
         opened.recipients.map((g) => g.grantId),
@@ -81,14 +81,14 @@ describe("sender-authenticated envelopes (sealAuthenticated / openAuthenticated)
   it("detects surreptitious forwarding: Bob cannot re-seal Alice's signed message to Carol", async () => {
     const env = await sealFromAlice();
     // Bob decrypts the raw framed plaintext (signature + body) and re-seals it to Carol.
-    const raw = await open(env, { resolveKey: bobRing, policy: hedged });
+    const raw = await open(env, { expectedContext: env.context, resolveKey: bobRing, policy: hedged });
     const forwarded = await seal(raw.plaintext, {
       recipients: [carolP384.publicKey, carolMlKem.publicKey],
       policy: hedged,
       context: "payments.v1",
     });
     await assert.rejects(
-      () => openAuthenticated(forwarded, { resolveKey: carolRing, senderKeys: senderPublic, policy: hedged }),
+      () => openAuthenticated(forwarded, { expectedContext: forwarded.context, resolveKey: carolRing, senderKeys: senderPublic, policy: hedged }),
       (err: unknown) =>
         err instanceof CounterpoiseCryptoError && /recipients differ from those the sender signed for/.test(err.message),
     );
@@ -96,7 +96,7 @@ describe("sender-authenticated envelopes (sealAuthenticated / openAuthenticated)
 
   it("detects forwarding even when the forwarder reuses the original grantId and keyIds", async () => {
     const env = await sealFromAlice();
-    const raw = await open(env, { resolveKey: bobRing, policy: hedged });
+    const raw = await open(env, { expectedContext: env.context, resolveKey: bobRing, policy: hedged });
     // Mallory-controlled keys that impersonate Bob's keyIds: the committed pk hashes differ.
     const fakeBob = new Keyring();
     const fakeP384 = fakeBob.generate("ecdh-p384", "bob-p384");
@@ -107,7 +107,7 @@ describe("sender-authenticated envelopes (sealAuthenticated / openAuthenticated)
       context: "payments.v1",
     });
     await assert.rejects(
-      () => openAuthenticated(forwarded, { resolveKey: fakeBob, senderKeys: senderPublic, policy: hedged }),
+      () => openAuthenticated(forwarded, { expectedContext: forwarded.context, resolveKey: fakeBob, senderKeys: senderPublic, policy: hedged }),
       CounterpoiseCryptoError,
     );
   });
@@ -120,7 +120,7 @@ describe("sender-authenticated envelopes (sealAuthenticated / openAuthenticated)
       context: "payments.v1",
     });
     await assert.rejects(
-      () => openAuthenticated(env, { resolveKey: bobRing, senderKeys: senderPublic, policy: hedged }),
+      () => openAuthenticated(env, { expectedContext: env.context, resolveKey: bobRing, senderKeys: senderPublic, policy: hedged }),
       (err: unknown) => err instanceof CounterpoiseCryptoError && /Sender authentication failed/.test(err.message),
     );
   });
@@ -128,7 +128,7 @@ describe("sender-authenticated envelopes (sealAuthenticated / openAuthenticated)
   it("rejects plain seal() envelopes and tampered ciphertext", async () => {
     const plain = await seal(message, { recipients: [bobP384.publicKey, bobMlKem.publicKey], policy: hedged });
     await assert.rejects(
-      () => openAuthenticated(plain, { resolveKey: bobRing, senderKeys: senderPublic, policy: hedged }),
+      () => openAuthenticated(plain, { expectedContext: plain.context, resolveKey: bobRing, senderKeys: senderPublic, policy: hedged }),
       (err: unknown) => err instanceof CounterpoiseCryptoError && /not sender-authenticated/.test(err.message),
     );
 
@@ -137,7 +137,7 @@ describe("sender-authenticated envelopes (sealAuthenticated / openAuthenticated)
     ct[ct.length - 1]! ^= 0x01;
     const tampered = { ...env, ciphertext: ct.toString("base64url") };
     await assert.rejects(
-      () => openAuthenticated(tampered, { resolveKey: bobRing, senderKeys: senderPublic, policy: hedged }),
+      () => openAuthenticated(tampered, { expectedContext: tampered.context, resolveKey: bobRing, senderKeys: senderPublic, policy: hedged }),
       CounterpoiseCryptoError,
     );
   });
@@ -153,7 +153,7 @@ describe("sender-authenticated envelopes (sealAuthenticated / openAuthenticated)
     });
     const stripped = { ...env, grants: env.grants.filter((g) => g.grantId === "bob") };
     await assert.rejects(
-      () => openAuthenticated(stripped, { resolveKey: bobRing, senderKeys: senderPublic, policy: hedged }),
+      () => openAuthenticated(stripped, { expectedContext: stripped.context, resolveKey: bobRing, senderKeys: senderPublic, policy: hedged }),
       CounterpoiseCryptoError,
     );
   });
@@ -177,10 +177,10 @@ describe("sender-authenticated envelopes (sealAuthenticated / openAuthenticated)
       signingPolicy: POLICY_PRESETS["cnsa-2.0"],
     });
     await assert.rejects(
-      () => openAuthenticated(env, { resolveKey: bobRing, senderKeys: senderPublic, policy: hedged }),
+      () => openAuthenticated(env, { expectedContext: env.context, resolveKey: bobRing, senderKeys: senderPublic, policy: hedged }),
       CounterpoisePolicyError,
     );
-    const opened = await openAuthenticated(env, {
+    const opened = await openAuthenticated(env, { expectedContext: env.context,
       resolveKey: bobRing,
       senderKeys: senderPublic,
       policy: hedged,
@@ -198,7 +198,7 @@ describe("sender-authenticated envelopes (sealAuthenticated / openAuthenticated)
       revokedKeyIds: ["alice-mldsa87"],
     });
     await assert.rejects(
-      () => openAuthenticated(env, { resolveKey: bobRing, senderKeys: senderPublic, policy: hedged, senderPolicy: revoking }),
+      () => openAuthenticated(env, { expectedContext: env.context, resolveKey: bobRing, senderKeys: senderPublic, policy: hedged, senderPolicy: revoking }),
       CounterpoisePolicyError,
     );
   });

@@ -164,7 +164,7 @@ describe("multi-family signing (cp.sig.v1)", () => {
       ...bundle,
       signatures: [bundle.signatures[1]!, bundle.signatures[0]!],
     };
-    const res1 = await verify(payload, unsorted, {
+    const res1 = await verify(payload, unsorted, { expectedContext: unsorted.context,
       resolveKey: ring,
       policy: POLICY_PRESETS["multi-family-hedged"],
     });
@@ -174,7 +174,7 @@ describe("multi-family signing (cp.sig.v1)", () => {
       ...bundle,
       payloadDigest: bundle.payloadDigest + "=",
     };
-    const res2 = await verify(payload, padded, {
+    const res2 = await verify(payload, padded, { expectedContext: padded.context,
       resolveKey: ring,
       policy: POLICY_PRESETS["multi-family-hedged"],
     });
@@ -191,7 +191,7 @@ describe("multi-family signing (cp.sig.v1)", () => {
     // a 256-bit-curve signature could be forged, and createdAt cannot prove it is old.
     const transitionRead = await verify(payload, legacy, {
       resolveKey: ring,
-      policy: POLICY_PRESETS["nsa-dec2026-transition"],
+      policy: POLICY_PRESETS["ecc256-sunset"],
       expectedContext: "audit.log",
     });
     assert.equal(transitionRead.ok, false);

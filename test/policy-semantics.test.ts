@@ -46,7 +46,7 @@ describe("revocation is non-overridable in audit mode (I-11)", () => {
       CounterpoisePolicyError,
     );
     const bundle = await sign("m", { signers: [kEd.privateKey], policy: POLICY_PRESETS["legacy-2025"] });
-    const res = await verify("m", bundle, { resolveKey: ring, policy: auditRevoked });
+    const res = await verify("m", bundle, { expectedContext: bundle.context, resolveKey: ring, policy: auditRevoked });
     assert.equal(res.ok, false);
     assert.equal(res.policy?.allowed, false);
     assert.ok(res.policy?.violations.some((v) => v.code === "KEY_REVOKED"));
@@ -56,7 +56,7 @@ describe("revocation is non-overridable in audit mode (I-11)", () => {
       CounterpoisePolicyError,
     );
     const env = await seal("s", { recipients: [kX.publicKey], policy: POLICY_PRESETS["legacy-2025"] });
-    await assert.rejects(() => open(env, { resolveKey: ring, policy: auditRevoked }), CounterpoisePolicyError);
+    await assert.rejects(() => open(env, { expectedContext: env.context, resolveKey: ring, policy: auditRevoked }), CounterpoisePolicyError);
   });
 
   it("blocks not-yet-valid keys in audit mode but still allows ordinary violations", () => {
@@ -70,7 +70,12 @@ describe("revocation is non-overridable in audit mode (I-11)", () => {
     });
     assert.equal(early.allowed, false);
 
-    const weak = evaluatePolicy({ operation: "sig", algorithms: ["ed25519"], policy: auditPolicy });
+    const weak = evaluatePolicy({
+      operation: "sig",
+      algorithms: ["ed25519"],
+      policy: auditPolicy,
+      lifecycleStage: "verify",
+    });
     assert.equal(weak.compliant, false);
     assert.equal(weak.allowed, true);
   });
@@ -149,18 +154,18 @@ describe("distrusted assumption classes: emergency failover without re-signing (
         i === mlIndex ? { ...s, sig: (s.sig[0] === "A" ? "B" : "A") + s.sig.slice(1) } : s,
       ),
     };
-    const tamperedRes = await verify("release", tampered, { resolveKey: ring, policy: emergency });
+    const tamperedRes = await verify("release", tampered, { expectedContext: tampered.context, resolveKey: ring, policy: emergency });
     assert.equal(tamperedRes.ok, false);
     assert.equal(tamperedRes.cryptoValid, false);
 
     const stripped = { ...hedged, signatures: hedged.signatures.filter((s) => s.alg !== "ml-dsa-87") };
-    const strippedRes = await verify("release", stripped, { resolveKey: ring, policy: emergency });
+    const strippedRes = await verify("release", stripped, { expectedContext: stripped.context, resolveKey: ring, policy: emergency });
     assert.equal(strippedRes.ok, false);
   });
 
   it("rejects lattice-only bundles and lattice signing under the emergency preset", async () => {
     const latticeOnly = await sign("x", { signers: [kMl.privateKey], policy: POLICY_PRESETS["cnsa-2.0"] });
-    const res = await verify("x", latticeOnly, { resolveKey: ring, policy: emergency });
+    const res = await verify("x", latticeOnly, { expectedContext: latticeOnly.context, resolveKey: ring, policy: emergency });
     assert.equal(res.ok, false);
     assert.ok(res.policy?.violations.some((v) => v.code === "NO_TRUSTED_ALGORITHM"));
 
@@ -178,9 +183,9 @@ describe("distrusted assumption classes: emergency failover without re-signing (
       ],
       { signers: [kMl.privateKey, kSlh.privateKey], policy: POLICY_PRESETS["multi-family-hedged"] },
     );
-    const root = await verifyRoot(batch.rootBundle, { resolveKey: ring, policy: emergency });
+    const root = await verifyRoot(batch.rootBundle, { expectedContext: batch.rootBundle.context, resolveKey: ring, policy: emergency });
     assert.equal(root.ok, true);
-    const inc = await verifyInclusion("B", batch.proofs["b.bin"]!, batch.rootBundle, {
+    const inc = await verifyInclusion("B", batch.proofs["b.bin"]!, batch.rootBundle, { expectedContext: batch.rootBundle.context,
       resolveKey: ring,
       policy: emergency,
       expectedItemId: "b.bin",
@@ -204,8 +209,8 @@ describe("distrusted assumption classes: emergency failover without re-signing (
   });
 });
 
-describe("stage-aware transition preset (nsa-dec2026-transition)", () => {
-  const transition = POLICY_PRESETS["nsa-dec2026-transition"];
+describe("stage-aware transition preset (ecc256-sunset)", () => {
+  const transition = POLICY_PRESETS["ecc256-sunset"];
 
   it("blocks NEW classical-only signatures and envelopes but allows PQ hybrids", async () => {
     await assert.rejects(() => sign("m", { signers: [kEd.privateKey], policy: transition }), CounterpoisePolicyError);
@@ -214,41 +219,41 @@ describe("stage-aware transition preset (nsa-dec2026-transition)", () => {
     const hybridSig = await sign("m", { signers: [kEd.privateKey, kMl.privateKey], policy: transition });
     assert.equal(hybridSig.signatures.length, 2);
     const hybridEnv = await seal("s", { recipients: [kX.publicKey, kKem768.publicKey], policy: transition });
-    const opened = await open(hybridEnv, { resolveKey: ring, policy: transition });
+    const opened = await open(hybridEnv, { expectedContext: hybridEnv.context, resolveKey: ring, policy: transition });
     assert.equal(Buffer.from(opened.plaintext).toString("utf8"), "s");
     assert.equal(opened.policy.recommendedAction, "rewrap");
   });
 
   it("distrusts ecc-256-only signatures on verify but accepts trusted co-signers", async () => {
     const legacy = await sign("m", { signers: [kEd.privateKey], policy: POLICY_PRESETS["legacy-2025"] });
-    const legacyRes = await verify("m", legacy, { resolveKey: ring, policy: transition });
+    const legacyRes = await verify("m", legacy, { expectedContext: legacy.context, resolveKey: ring, policy: transition });
     assert.equal(legacyRes.ok, false);
     assert.equal(legacyRes.cryptoValid, true);
     assert.equal(evaluateArtifact(legacy, transition).allowed, false);
 
     const p384 = await sign("m", { signers: [kP384Sig.privateKey], policy: POLICY_PRESETS["legacy-2025"] });
-    assert.equal((await verify("m", p384, { resolveKey: ring, policy: transition })).ok, true);
+    assert.equal((await verify("m", p384, { expectedContext: p384.context, resolveKey: ring, policy: transition })).ok, true);
 
     const coSigned = await sign("m", { signers: [kEd.privateKey, kMl.privateKey], policy: transition });
-    const coRes = await verify("m", coSigned, { resolveKey: ring, policy: transition });
+    const coRes = await verify("m", coSigned, { expectedContext: coSigned.context, resolveKey: ring, policy: transition });
     assert.equal(coRes.ok, true);
     assert.deepEqual(coRes.policy?.trustedAlgorithms, ["ml-dsa-87"]);
   });
 
   it("still opens existing X25519-only envelopes with a reseal recommendation", async () => {
     const env = await seal("archive", { recipients: [kX.publicKey], policy: POLICY_PRESETS["legacy-2025"] });
-    const opened = await open(env, { resolveKey: ring, policy: transition });
+    const opened = await open(env, { expectedContext: env.context, resolveKey: ring, policy: transition });
     assert.equal(opened.policy.needsUpgrade, true);
     assert.equal(opened.policy.recommendedAction, "reseal");
   });
 
   it("lets operators explicitly opt back into warn-only legacy verification", async () => {
     const lenient = createPolicy({
-      extends: "nsa-dec2026-transition",
+      extends: "ecc256-sunset",
       verification: { distrustedFamilies: [], deprecatedFamilies: ["ecc-256"] },
     });
     const legacy = await sign("m", { signers: [kEd.privateKey], policy: POLICY_PRESETS["legacy-2025"] });
-    const res = await verify("m", legacy, { resolveKey: ring, policy: lenient });
+    const res = await verify("m", legacy, { expectedContext: legacy.context, resolveKey: ring, policy: lenient });
     assert.equal(res.ok, true);
     assert.ok(res.policy?.warnings.some((w) => w.code === "DEPRECATED_FAMILY"));
     // Creation-side rules are inherited unchanged
@@ -294,7 +299,7 @@ describe("asynchronous CryptoProvider (remote KMS / HSM)", () => {
 
     const handle = { ...kMl.privateKey, privateKeyDer: new Uint8Array(0) };
     const bundle = await sign("kms", { signers: [handle], policy: POLICY_PRESETS["cnsa-2.0"], provider: remote });
-    const ver = await verify("kms", bundle, { resolveKey: ring, policy: POLICY_PRESETS["cnsa-2.0"], provider: remote });
+    const ver = await verify("kms", bundle, { expectedContext: bundle.context, resolveKey: ring, policy: POLICY_PRESETS["cnsa-2.0"], provider: remote });
     assert.equal(ver.ok, true);
 
     const env = await seal("secret", {
@@ -303,12 +308,119 @@ describe("asynchronous CryptoProvider (remote KMS / HSM)", () => {
       provider: remote,
     });
     const kemHandle = { ...kKem1024.privateKey, privateKeyDer: new Uint8Array(0) };
-    const opened = await open(env, {
+    const opened = await open(env, { expectedContext: env.context,
       resolveKey: () => kemHandle,
       policy: POLICY_PRESETS["cnsa-2.0"],
       provider: remote,
     });
     assert.equal(Buffer.from(opened.plaintext).toString("utf8"), "secret");
     assert.equal(remoteCalls, 2);
+  });
+});
+
+describe("audit mode never accepts an artifact with nothing trusted (I-12)", () => {
+  it("rejects a distrusted-only signature bundle under an audit-mode policy", async () => {
+    const auditTransition = createPolicy({ extends: "ecc256-sunset", mode: "audit" });
+    const legacy = await sign("m", { signers: [kEd.privateKey], policy: POLICY_PRESETS["legacy-2025"] });
+    const res = await verify("m", legacy, { expectedContext: legacy.context, resolveKey: ring, policy: auditTransition });
+    assert.equal(res.cryptoValid, true);
+    assert.equal(res.ok, false);
+    assert.equal(res.policy?.allowed, false);
+    assert.ok(res.policy?.violations.some((v) => v.code === "NO_TRUSTED_ALGORITHM"));
+  });
+
+  it("rejects a lattice-only bundle under audit-mode hash-only-emergency", async () => {
+    const auditEmergency = createPolicy({ extends: "hash-only-emergency", mode: "audit" });
+    const latticeOnly = await sign("x", { signers: [kMl.privateKey], policy: POLICY_PRESETS["legacy-2025"] });
+    const res = await verify("x", latticeOnly, { expectedContext: latticeOnly.context, resolveKey: ring, policy: auditEmergency });
+    assert.equal(res.ok, false);
+    assert.ok(res.policy?.violations.some((v) => v.code === "NO_TRUSTED_ALGORITHM"));
+  });
+
+  it("refuses to open or seal when every KEM component is distrusted, even in audit mode", async () => {
+    const auditDistrust = createPolicy({
+      extends: "legacy-2025",
+      mode: "audit",
+      encryption: { distrustedFamilies: ["ecc-256"] },
+      decryption: { distrustedFamilies: ["ecc-256"] },
+    });
+    const env = await seal("secret", { recipients: [kX.publicKey], policy: POLICY_PRESETS["legacy-2025"] });
+    await assert.rejects(
+      () => open(env, { expectedContext: env.context, resolveKey: ring, policy: auditDistrust }),
+      CounterpoisePolicyError,
+    );
+    await assert.rejects(
+      () => seal("secret", { recipients: [kX.publicKey], policy: auditDistrust }),
+      CounterpoisePolicyError,
+    );
+  });
+
+  it("still lets ordinary rule violations through in audit mode, reported as non-compliant", async () => {
+    const auditCnsa = createPolicy({ extends: "cnsa-2.0", mode: "audit" });
+    const legacy = await sign("m", { signers: [kEd.privateKey], policy: POLICY_PRESETS["legacy-2025"] });
+    const res = await verify("m", legacy, { expectedContext: legacy.context, resolveKey: ring, policy: auditCnsa });
+    assert.equal(res.ok, true);
+    assert.equal(res.policy?.allowed, true);
+    assert.equal(res.policy?.compliant, false);
+  });
+});
+
+describe("binding checks must be stated explicitly", () => {
+  it("throws when verify(), open() or verifyRoot() is called without expectedContext", async () => {
+    const policy = POLICY_PRESETS["legacy-2025"];
+    const bundle = await sign("m", { signers: [kEd.privateKey], policy, context: "app.v1" });
+    await assert.rejects(
+      () => verify("m", bundle, { resolveKey: ring, policy } as never),
+      /requires options\.expectedContext/,
+    );
+    const env = await seal("s", { recipients: [kX.publicKey], policy, context: "app.v1" });
+    await assert.rejects(
+      () => open(env, { resolveKey: ring, policy } as never),
+      /requires options\.expectedContext/,
+    );
+    const batch = await signBatch([{ itemId: "a.bin", payload: "A" }], {
+      signers: [kEd.privateKey],
+      policy,
+      context: "rel.v1",
+    });
+    await assert.rejects(
+      () => verifyRoot(batch.rootBundle, { resolveKey: ring, policy } as never),
+      /requires options\.expectedContext/,
+    );
+  });
+
+  it("rejects a context mismatch, including the empty context", async () => {
+    const policy = POLICY_PRESETS["legacy-2025"];
+    const bundle = await sign("m", { signers: [kEd.privateKey], policy, context: "app.v1" });
+    const res = await verify("m", bundle, { resolveKey: ring, policy, expectedContext: "" });
+    assert.equal(res.ok, false);
+    assert.match(res.reason ?? "", /Context mismatch/);
+  });
+
+  it("throws when verifyInclusion() is called without expectedItemId", async () => {
+    const policy = POLICY_PRESETS["legacy-2025"];
+    const batch = await signBatch(
+      [
+        { itemId: "a.bin", payload: "A" },
+        { itemId: "b.bin", payload: "B" },
+      ],
+      { signers: [kEd.privateKey], policy, context: "rel.v1" },
+    );
+    await assert.rejects(
+      () =>
+        verifyInclusion("A", batch.proofs["a.bin"]!, batch.rootBundle, {
+          resolveKey: ring,
+          policy,
+          expectedContext: "rel.v1",
+        } as never),
+      /requires options\.expectedItemId/,
+    );
+    const swapped = await verifyInclusion("A", batch.proofs["a.bin"]!, batch.rootBundle, {
+      resolveKey: ring,
+      policy,
+      expectedContext: "rel.v1",
+      expectedItemId: "b.bin",
+    });
+    assert.equal(swapped.ok, false);
   });
 });

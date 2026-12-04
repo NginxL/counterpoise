@@ -9,7 +9,7 @@ import {
   lpStr,
   toBytes,
 } from "../encoding.js";
-import { CounterpoiseCryptoError } from "../errors.js";
+import { assertExpectedString, CounterpoiseCryptoError } from "../errors.js";
 import { defaultCryptoProvider } from "../provider/node.js";
 import type { CryptoProvider } from "../provider/types.js";
 import {
@@ -130,7 +130,7 @@ function expectedAuditDirections(
 }
 
 /**
- * Build a deterministic RFC 6962 binary-split SHA3-256 Merkle tree over a
+ * Build a deterministic RFC 6962-style binary-split SHA3-256 Merkle tree over a
  * non-empty list of batch items (sorted canonically by itemId).
  */
 export function buildMerkleTree(
@@ -231,7 +231,11 @@ export function buildMerkleTree(
   }
 
   function getAllProofs(): Record<string, MerkleInclusionProof> {
-    const out: Record<string, MerkleInclusionProof> = {};
+    // Null-prototype object: an item ID such as "__proto__" is stored as an ordinary key.
+    const out: Record<string, MerkleInclusionProof> = Object.create(null) as Record<
+      string,
+      MerkleInclusionProof
+    >;
     for (const leaf of leaves) {
       out[leaf.itemId] = getProof(leaf.itemId);
     }
@@ -248,7 +252,11 @@ export function buildMerkleTree(
 }
 
 export interface MerkleProofCheckOptions {
-  readonly expectedItemId?: string;
+  /**
+   * The item the caller means to check. Required: without it, file A's bytes could
+   * be presented with a valid proof issued for file A under file B's name.
+   */
+  readonly expectedItemId: string;
   readonly provider?: CryptoProvider;
 }
 
@@ -290,7 +298,7 @@ export function validateProofStructure(proof: unknown): proof is MerkleInclusion
 }
 
 /**
- * Pure RFC 6962 inclusion verification against a known trusted root and treeSize.
+ * RFC 6962-style inclusion verification against a known trusted root and treeSize.
  * Verifies payload digest, itemId binding, exact auditPath length, and reconstructed root.
  */
 export function verifyMerkleProof(
@@ -298,15 +306,16 @@ export function verifyMerkleProof(
   proof: MerkleInclusionProof,
   expectedRoot: Uint8Array,
   expectedTreeSize: number,
-  options: MerkleProofCheckOptions = {},
+  options: MerkleProofCheckOptions,
 ): MerkleProofCheckResult {
-  const provider = options.provider ?? defaultCryptoProvider();
+  const provider = options?.provider ?? defaultCryptoProvider();
+  assertExpectedString(options?.expectedItemId, "expectedItemId", "verifyMerkleProof");
 
   if (!validateProofStructure(proof)) {
     return { ok: false, reason: "Malformed cp.proof.v1 inclusion proof" };
   }
 
-  if (options.expectedItemId !== undefined && proof.itemId !== options.expectedItemId) {
+  if (proof.itemId !== options.expectedItemId) {
     return {
       ok: false,
       reason: `Item ID mismatch: expected "${options.expectedItemId}", got "${proof.itemId}"`,
@@ -422,15 +431,25 @@ export async function verifyRoot(
   if (!res.ok || !decodedDigest) {
     return base;
   }
-  return {
+  const verified: VerifyRootResult = Object.freeze({
     ...base,
     treeSize: rootBundle.treeSize,
     rootDigest: decodedDigest,
-  };
+  });
+  VERIFIED_ROOTS.add(verified);
+  return verified;
 }
 
+/**
+ * Results returned by verifyRoot() with ok === true. verifyInclusionWithVerifiedRoot()
+ * accepts only these exact objects, so a hand-built `{ ok: true, rootDigest, ... }` (or a
+ * copy of a real result) cannot stand in for a verified root.
+ */
+const VERIFIED_ROOTS = new WeakSet<VerifyRootResult>();
+
 export interface VerifyInclusionOptions extends VerifyOptions {
-  readonly expectedItemId?: string;
+  /** The item the caller means to check (see MerkleProofCheckOptions.expectedItemId). */
+  readonly expectedItemId: string;
 }
 
 export interface VerifyInclusionResult extends VerifyRootResult {
@@ -447,14 +466,22 @@ export function verifyInclusionWithVerifiedRoot(
   payload: Uint8Array | string,
   proof: MerkleInclusionProof,
   verifiedRoot: VerifyRootResult,
-  options: MerkleProofCheckOptions = {},
+  options: MerkleProofCheckOptions,
 ): VerifyInclusionResult {
-  if (!verifiedRoot.ok || !verifiedRoot.rootDigest || verifiedRoot.treeSize === undefined) {
+  assertExpectedString(options?.expectedItemId, "expectedItemId", "verifyInclusionWithVerifiedRoot");
+  if (
+    !VERIFIED_ROOTS.has(verifiedRoot) ||
+    !verifiedRoot.ok ||
+    !verifiedRoot.rootDigest ||
+    verifiedRoot.treeSize === undefined
+  ) {
     return {
       ...verifiedRoot,
       ok: false,
       inclusionValid: false,
-      reason: verifiedRoot.reason ?? "Merkle root bundle is not verified",
+      reason:
+        verifiedRoot.reason ??
+        "Merkle root is not verified: pass the object returned by verifyRoot() with ok === true",
     };
   }
 
@@ -495,6 +522,7 @@ export async function verifyInclusion(
   rootBundle: MerkleRootBundle,
   options: VerifyInclusionOptions,
 ): Promise<VerifyInclusionResult> {
+  assertExpectedString(options?.expectedItemId, "expectedItemId", "verifyInclusion");
   const rootRes = await verifyRoot(rootBundle, options);
   if (!rootRes.ok) {
     return {
@@ -504,7 +532,7 @@ export async function verifyInclusion(
     };
   }
   return verifyInclusionWithVerifiedRoot(payload, proof, rootRes, {
-    ...(options.expectedItemId !== undefined ? { expectedItemId: options.expectedItemId } : {}),
+    expectedItemId: options.expectedItemId,
     ...(options.provider !== undefined ? { provider: options.provider } : {}),
   });
 }

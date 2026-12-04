@@ -46,12 +46,12 @@ describe("key revocation & validity windows (I-11)", () => {
     );
 
     // verify() blocked
-    const ver = await verify("payload", bundle, { resolveKey: ring, policy: revokedPolicy });
+    const ver = await verify("payload", bundle, { expectedContext: bundle.context, resolveKey: ring, policy: revokedPolicy });
     assert.equal(ver.ok, false);
     assert.ok(ver.policy?.violations.some((v) => v.code === "KEY_REVOKED" && v.keyId === "sig-revoked-1"));
 
     // verifyRoot() blocked
-    const verRoot = await verifyRoot(batch.rootBundle, { resolveKey: ring, policy: revokedPolicy });
+    const verRoot = await verifyRoot(batch.rootBundle, { expectedContext: batch.rootBundle.context, resolveKey: ring, policy: revokedPolicy });
     assert.equal(verRoot.ok, false);
     assert.ok(verRoot.policy?.violations.some((v) => v.code === "KEY_REVOKED"));
 
@@ -63,7 +63,7 @@ describe("key revocation & validity windows (I-11)", () => {
 
     // open() blocked before releasing plaintext
     await assert.rejects(
-      () => open(env, { resolveKey: ring, policy: revokedPolicy }),
+      () => open(env, { expectedContext: env.context, resolveKey: ring, policy: revokedPolicy }),
       CounterpoisePolicyError,
     );
   });
@@ -105,7 +105,7 @@ describe("key revocation & validity windows (I-11)", () => {
       () => sign("hello", { signers: [kSig.privateKey], policy: expiredClock }),
       CounterpoisePolicyError,
     );
-    const expiredVer = await verify("hello", bundle, { resolveKey: ring, policy: expiredClock });
+    const expiredVer = await verify("hello", bundle, { expectedContext: bundle.context, resolveKey: ring, policy: expiredClock });
     assert.equal(expiredVer.ok, false);
     assert.ok(expiredVer.policy?.violations.some((v) => v.code === "KEY_EXPIRED"));
 
@@ -115,7 +115,7 @@ describe("key revocation & validity windows (I-11)", () => {
       now: "2026-12-03T00:00:00.000Z",
       allowExpiredKeysForHistoricalVerify: true,
     });
-    const histVer = await verify("hello", bundle, { resolveKey: ring, policy: historicalPolicy });
+    const histVer = await verify("hello", bundle, { expectedContext: bundle.context, resolveKey: ring, policy: historicalPolicy });
     assert.equal(histVer.ok, true);
     assert.ok(histVer.policy?.warnings.some((w) => w.code === "KEY_EXPIRED"));
 
@@ -126,18 +126,18 @@ describe("key revocation & validity windows (I-11)", () => {
     );
 
     // open() with expired-but-unrevoked key succeeds with KEY_EXPIRED warning + needsUpgrade so we can reseal!
-    const opened = await open(env, { resolveKey: ring, policy: expiredClock });
+    const opened = await open(env, { expectedContext: env.context, resolveKey: ring, policy: expiredClock });
     assert.equal(Buffer.from(opened.plaintext).toString("utf8"), "archived-secret");
     assert.equal(opened.policy.needsUpgrade, true);
     assert.ok(opened.policy.warnings.some((w) => w.code === "KEY_EXPIRED"));
 
-    const migrated = await reseal(env, {
+    const migrated = await reseal(env, { expectedContext: env.context,
       resolveKey: ring,
       readPolicy: expiredClock,
       targetPolicy: expiredClock,
       newRecipients: [kKemFresh.publicKey],
     });
-    const reopened = await open(migrated, { resolveKey: ring, policy: expiredClock });
+    const reopened = await open(migrated, { expectedContext: migrated.context, resolveKey: ring, policy: expiredClock });
     assert.equal(reopened.policy.needsUpgrade, false);
     assert.equal(reopened.policy.warnings.length, 0);
   });
@@ -176,7 +176,7 @@ describe("key revocation & validity windows (I-11)", () => {
     const policy = POLICY_PRESETS["cnsa-2.0"];
 
     const bundle = await sign("kms-msg", { signers: [sigHandle], policy, provider: kms });
-    const ver = await verify("kms-msg", bundle, {
+    const ver = await verify("kms-msg", bundle, { expectedContext: bundle.context,
       resolveKey: () => ({ keyId: sigHandle.keyId, alg: sigHandle.alg, publicKeyDer: sigHandle.publicKeyDer }),
       policy,
     });
@@ -186,7 +186,7 @@ describe("key revocation & validity windows (I-11)", () => {
       recipients: [{ keyId: kemHandle.keyId, alg: kemHandle.alg, publicKeyDer: kemHandle.publicKeyDer }],
       policy,
     });
-    const opened = await open(env, {
+    const opened = await open(env, { expectedContext: env.context,
       resolveKey: () => kemHandle,
       policy,
       provider: kms,

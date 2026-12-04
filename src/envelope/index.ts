@@ -9,7 +9,7 @@ import {
   toBytes,
   u32be,
 } from "../encoding.js";
-import { CounterpoiseCryptoError, CounterpoisePolicyError } from "../errors.js";
+import { assertExpectedString, CounterpoiseCryptoError, CounterpoisePolicyError } from "../errors.js";
 import { evaluatePolicy, type CryptoPolicy, type PolicyEvaluationResult } from "../policy/index.js";
 import { Keyring } from "../provider/keyring.js";
 import { defaultCryptoProvider } from "../provider/node.js";
@@ -305,7 +305,11 @@ export async function seal(
 export interface OpenOptions {
   readonly resolveKey: PrivateKeyResolver | Keyring;
   readonly policy: CryptoPolicy;
-  readonly expectedContext?: string;
+  /**
+   * The application context the envelope must have been sealed under. Required: an
+   * envelope sealed for one purpose must not open for another.
+   */
+  readonly expectedContext: string;
   readonly provider?: CryptoProvider;
 }
 
@@ -373,12 +377,13 @@ export async function unwrapEnvelopeDek(
   options: OpenOptions,
 ): Promise<UnwrappedGrant> {
   const provider = options.provider ?? defaultCryptoProvider();
+  assertExpectedString(options.expectedContext, "expectedContext", "open");
 
   if (!validateEnvelopeStructure(envelope)) {
     throw new CounterpoiseCryptoError("Malformed cp.env.v1 encrypted envelope");
   }
 
-  if (options.expectedContext !== undefined && envelope.context !== options.expectedContext) {
+  if (envelope.context !== options.expectedContext) {
     throw new CounterpoiseCryptoError(
       `Envelope context mismatch: expected "${options.expectedContext}", got "${envelope.context}"`,
     );
@@ -444,6 +449,7 @@ export async function unwrapEnvelopeDek(
   candidates.sort((a, b) => b.previewScore - a.previewScore);
 
   let lastCryptoError: unknown;
+  let firstPolicyError: CounterpoisePolicyError | undefined;
   for (const candidate of candidates) {
     const { grant, keys } = candidate;
     try {
@@ -490,19 +496,22 @@ export async function unwrapEnvelopeDek(
 
       if (!policyResult.allowed) {
         const details = policyResult.violations.map((v) => v.message).join("; ");
-        throw new CounterpoisePolicyError(
+        // Remember the refusal and try the caller's other grants: another one may comply.
+        firstPolicyError ??= new CounterpoisePolicyError(
           `Envelope grant "${grant.grantId}" rejected by policy "${options.policy.id}": ${details}`,
           policyResult,
         );
+        continue;
       }
 
       return { grant, dek, policy: policyResult, keys };
     } catch (err) {
-      if (err instanceof CounterpoisePolicyError) {
-        throw err;
-      }
       lastCryptoError = err;
     }
+  }
+
+  if (firstPolicyError) {
+    throw firstPolicyError;
   }
 
   throw new CounterpoiseCryptoError(

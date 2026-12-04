@@ -46,7 +46,12 @@ const COUNT_RULES = [
   "minDistinctQuantumResistantClasses",
   "minModuleRank",
 ] as const;
-const BOOLEAN_RULES = ["requireQuantumResistant", "requireAllQuantumResistant", "requireCnsa2"] as const;
+const BOOLEAN_RULES = [
+  "requireQuantumResistant",
+  "requireAllQuantumResistant",
+  "requireCnsa2",
+  "requireAllCnsa2",
+] as const;
 const FAMILY_LIST_RULES = [
   "allowedFamilies",
   "disallowedFamilies",
