@@ -3,9 +3,11 @@ name: Release
 # Publishes to npm from CI with a signed provenance attestation, so anyone can check that a
 # published version was built from this repository at the tagged commit.
 #
-# To release: bump "version" in package.json, add the CHANGELOG entry, merge to main, then push a
-# tag "v<version>" (for example v0.5.0). The job refuses to publish if the tag and package.json
-# disagree.
+# To release: bump "version" in package.json, add the CHANGELOG entry ("## [<version>] - <date>"),
+# merge to main, then push an annotated tag whose message is the release title, for example:
+#   git tag -a v0.6.0 -m "v0.6.0: Short summary"
+# The publish job refuses to publish if the tag and package.json disagree. After npm publishing
+# succeeds, a second job creates the GitHub Release, using that CHANGELOG section as its notes.
 #
 # Setup, once: configure npm trusted publishing for this repository with workflow filename
 # "release.yml". Publishing authenticates through GitHub's OIDC token; no npm token is stored.
@@ -58,3 +60,38 @@ jobs:
 
       - name: Publish
         run: npm publish --provenance --access public
+
+  github-release:
+    name: Create the GitHub Release
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # create the release; kept out of the publish job
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Extract the release title and notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '
+            index($0, "## [" v "]") == 1 { found = 1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md | sed -e '/./,$!d' > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "CHANGELOG.md has no section for ${version}" >&2
+            exit 1
+          fi
+          git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          title="$(git tag -l --format='%(contents:subject)' "${GITHUB_REF_NAME}")"
+          if [ -z "${title}" ] || [ "${title}" = "${GITHUB_REF_NAME}" ]; then
+            title="${GITHUB_REF_NAME}"
+          fi
+          echo "RELEASE_TITLE=${title}" >> "$GITHUB_ENV"
+
+      - name: Create the release
+        run: gh release create "${GITHUB_REF_NAME}" --verify-tag --latest --title "${RELEASE_TITLE}" --notes-file release-notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
